@@ -6,6 +6,7 @@ import {
   bassNote,
   click,
   createSession,
+  roomForGenre,
   drums,
   guitarStrumNote,
   handPercNote,
@@ -17,10 +18,17 @@ import {
   violinNote,
   vowelFor,
   voiceNote,
+  type DrumContext,
+  type DrumSectionKind,
   type MelodySound,
   type Session,
 } from "@/lib/audioEngine";
-import { ensureSamples } from "@/lib/sampleBank";
+import {
+  ensureSamples,
+  sampleStatus,
+  samplesReady,
+  waitForSamples,
+} from "@/lib/sampleBank";
 import type { ExtraInstrumentKey } from "@/convex/lib/songOptions";
 import { barSyllables, degreeToMidi, type Melody } from "@/lib/melody";
 import {
@@ -126,8 +134,8 @@ function cleanStrums(
  *
  *   - A plan that does not match the song (different bars-per-bar grid or bar
  *     count, e.g. the lyrics were edited after it was made) is ignored whole.
- *   - Inside a matching plan every bar is checked on its own; a bad bar takes
- *     the rule-based bar for that part, so one slip never costs the whole band.
+ *   - Inside a matching plan every bar is checked on its own; a bad OR EMPTY bar
+ *     takes the rule-based bar for that part, so one slip never costs the whole band.
  *   - Stored notes are absolute MIDI, so a view-only transpose moves them by the
  *     same number of semitones (kept within +-6 so the parts stay in range).
  *     The rule-based plan already follows the transposed chords and melody.
@@ -166,7 +174,11 @@ export function resolveArrangement(
   ): T[][] =>
     ruleBars.map((ruleBar, i) => {
       const c = clean(part[i], shift, U);
-      if (c) {
+      // An EMPTY bar means "the plan has nothing here, let the rules engine fill
+      // it" (the AI arranger always stores the guitar as empty bars, and leaves
+      // bars without a hook empty). Treating [] as a plan made the guitar silent
+      // whenever a stored arrangement existed.
+      if (c && c.length > 0) {
         used++;
         return c;
       }
@@ -180,6 +192,197 @@ export function resolveArrangement(
     violin: pick(stored.violin, rules.violin, cleanNotes),
   };
   return used > 0 ? { arrangement, source: "stored" } : rulesOnly;
+}
+
+/* -------------------------------- drum plan --------------------------------- */
+
+/** What the drummer needs to know about one bar (section kind, position, what follows). */
+export interface DrumBarPlan {
+  kind: DrumSectionKind;
+  barInSection: number;
+  sectionBars: number;
+  /** Undefined for the last section of the song. */
+  nextKind?: DrumSectionKind;
+  /** Which repeat of this kind of section it is (0 = the first verse, 1 = the second ...). */
+  occ: number;
+  /** How many sections of this kind the song has. */
+  kindCount: number;
+}
+
+function drumKindOf(name: string): DrumSectionKind {
+  if (/intro/i.test(name)) return "intro";
+  if (/outro|ending|coda/i.test(name)) return "outro";
+  if (/pre[-\s]?chorus/i.test(name)) return "pre";
+  if (/chorus|hook|refrain/i.test(name)) return "chorus";
+  if (/verse/i.test(name)) return "verse";
+  if (/bridge|middle\s*8/i.test(name)) return "bridge";
+  return "other";
+}
+
+/** One entry per flattened bar, so the scheduler can look a bar up by index. */
+export function buildDrumPlan(sections: SongSection[]): DrumBarPlan[] {
+  const out: DrumBarPlan[] = [];
+  const totals = new Map<DrumSectionKind, number>();
+  for (const sec of sections) {
+    const k = drumKindOf(sec.name);
+    totals.set(k, (totals.get(k) ?? 0) + 1);
+  }
+  const seen = new Map<DrumSectionKind, number>();
+  sections.forEach((section, si) => {
+    const kind = drumKindOf(section.name);
+    const next = sections[si + 1];
+    const nextKind = next ? drumKindOf(next.name) : undefined;
+    const occ = seen.get(kind) ?? 0;
+    seen.set(kind, occ + 1);
+    section.bars.forEach((_, barInSection) => {
+      out.push({
+        kind,
+        barInSection,
+        sectionBars: section.bars.length,
+        nextKind,
+        occ,
+        kindCount: totals.get(kind) ?? 1,
+      });
+    });
+  });
+  return out;
+}
+
+/* ---------------------------------- auto-mix --------------------------------- */
+
+/**
+ * How much of each instrument plays in a bar, 0 (sits out) to 1 (full). A real
+ * band does not play everything all the time: it starts small, adds players as
+ * the song builds, and thins out for a bridge or an outro. The toggles still say
+ * which instruments are in the band; this says when each one is allowed in.
+ */
+export interface BandMix {
+  piano: number;
+  bass: number;
+  strings: number;
+  guitar: number;
+  flute: number;
+  violin: number;
+  shaker: number;
+  tambourine: number;
+  perc: number;
+}
+
+export const FULL_MIX: BandMix = {
+  piano: 1,
+  bass: 1,
+  strings: 1,
+  guitar: 1,
+  flute: 1,
+  violin: 1,
+  shaker: 1,
+  tambourine: 1,
+  perc: 1,
+};
+
+/** Below this an instrument is simply not played (so a quiet note never sounds like a mistake). */
+export const MIX_FLOOR = 0.15;
+
+export function bandMix(p: DrumBarPlan | undefined): BandMix {
+  if (!p) return FULL_MIX;
+  const { kind, occ, barInSection: pos, sectionBars: len } = p;
+  const t = len > 1 ? pos / (len - 1) : 1; // 0 -> 1 through the section
+  const lastRepeat = p.kindCount > 1 && occ === p.kindCount - 1;
+  switch (kind) {
+    case "intro":
+      // piano alone, a soft pad, the guitar joins for the second half
+      return {
+        piano: 1,
+        bass: 0,
+        strings: 0.4,
+        guitar: pos >= Math.ceil(len / 2) ? 0.6 : 0,
+        flute: 0,
+        violin: 0,
+        shaker: 0,
+        tambourine: 0,
+        perc: 0,
+      };
+    case "verse":
+      return occ === 0
+        ? {
+            // first verse: small, so the words are heard. Bass and guitar come in after two bars.
+            piano: 0.85,
+            bass: pos < 2 ? 0 : 0.8,
+            strings: 0,
+            guitar: pos < 2 ? 0.6 : 0.85,
+            flute: 0,
+            violin: 0,
+            shaker: 0.6,
+            tambourine: 0,
+            perc: 0.4,
+          }
+        : {
+            // later verses add a pad and a little colour
+            piano: 0.8,
+            bass: 0.9,
+            strings: 0.55,
+            guitar: 0.9,
+            flute: 0.5,
+            violin: 0.45,
+            shaker: 0.7,
+            tambourine: 0,
+            perc: 0.5,
+          };
+    case "pre":
+      // build: everything rises through the section
+      return {
+        piano: 0.9,
+        bass: 1,
+        strings: 0.5 + 0.35 * t,
+        guitar: 1,
+        flute: 0.5 + 0.2 * t,
+        violin: 0.55 + 0.25 * t,
+        shaker: 1,
+        tambourine: 0.5,
+        perc: 0.7,
+      };
+    case "chorus":
+      // the whole band; the final chorus is the biggest
+      return {
+        piano: 1,
+        bass: 1,
+        strings: lastRepeat ? 1 : 0.85,
+        guitar: 1,
+        flute: 1,
+        violin: lastRepeat ? 1 : 0.85,
+        shaker: 1,
+        tambourine: 1,
+        perc: 1,
+      };
+    case "bridge":
+      // pull back: bass and guitar rest, strings and violin carry it
+      return {
+        piano: 0.9,
+        bass: 0.5,
+        strings: 0.8,
+        guitar: 0.5,
+        flute: 0.6,
+        violin: 0.85,
+        shaker: 0.4,
+        tambourine: 0,
+        perc: 0,
+      };
+    case "outro":
+      // thin out and fade
+      return {
+        piano: 0.8,
+        bass: 0.7 * (1 - 0.4 * t),
+        strings: 0.8,
+        guitar: 0.8 * (1 - 0.3 * t),
+        flute: 0.4,
+        violin: 0.6,
+        shaker: 0,
+        tambourine: 0,
+        perc: 0,
+      };
+    default:
+      return FULL_MIX;
+  }
 }
 
 /* ------------------------------ section dynamics ------------------------------ */
@@ -319,10 +522,16 @@ export function useSongPlayer({
   );
   // Piano / bass / strings loudness shape (intro grows, chorus opens, outro fades).
   const dynamics = useMemo(() => sectionDynamics(sections), [sections]);
+  // What the drummer plays per bar: groove, fills into the next section, crashes.
+  const drumPlan = useMemo(() => buildDrumPlan(sections), [sections]);
   // The band waits for the final melody (its parts are written around the vocal).
   const bandLocked = !melodyReady;
 
   const [playing, setPlaying] = useState(false);
+  // Auto-mix: the band builds through the song instead of everyone playing all the time.
+  const [autoMix, setAutoMix] = useState(true);
+  // True while Play waits for the instrument samples to download.
+  const [samplesLoading, setSamplesLoading] = useState(false);
   const [currentIndex, setCurrentIndex] = useState<number | null>(null);
   const [bpmOverride, setBpmOverride] = useState<number | null>(null);
   const [chordsOn, setChordsOn] = useState(true);
@@ -357,6 +566,8 @@ export function useSongPlayer({
   const audioRef = useRef<AudioContext | null>(null);
   const sessionRef = useRef<Session | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Bumped by stop() and by every Play, so a Play that was waiting for samples can be cancelled.
+  const playToken = useRef(0);
   // Everything the running scheduler reads. Refreshed after every render so a
   // toggle, a tempo change or a new plan is heard on the very next beat.
   const snapshot = {
@@ -385,6 +596,9 @@ export function useSongPlayer({
     melody,
     arrangement,
     dynamics,
+    drumPlan,
+    genre,
+    autoMix,
   };
   const live = useRef(snapshot);
   useEffect(() => {
@@ -441,6 +655,8 @@ export function useSongPlayer({
   };
 
   const stop = useCallback(() => {
+    playToken.current++;
+    setSamplesLoading(false);
     clearTimer();
     sessionRef.current?.stop(0.12);
     sessionRef.current = null;
@@ -471,7 +687,7 @@ export function useSongPlayer({
     synth.speak(u);
   }, []);
 
-  const playFrom = useCallback(
+  const startNow = useCallback(
     (startBar = 0) => {
       clearTimer();
       sessionRef.current?.stop(0.08);
@@ -484,11 +700,11 @@ export function useSongPlayer({
       }
       if (ctx.state === "suspended") void ctx.resume();
 
-      const session = createSession(ctx);
+      const session = createSession(ctx, roomForGenre(live.current.genre));
       sessionRef.current = session;
 
-      // Kick off real instrument samples (smplr). First play may still use
-      // the synth until the bank finishes loading; later plays use samples.
+      // Route the sampled instruments into this session. Play only gets here
+      // once the samples are loaded (see playFrom), because there is no synth fallback.
       void ensureSamples(ctx, session.input);
 
       const pos = { bar: startBar, beat: 0, time: ctx.currentTime + 0.1 };
@@ -525,15 +741,33 @@ export function useSongPlayer({
         const beatSec = 60 / L.bpm / (compound ? 3 : 1);
         // section loudness for piano / bass / strings (band parts carry their own)
         const dyn = dynamicsAt(L.dynamics, bar, beat, L.beatsPerBar);
-        const vol = (x: number) => Math.min(1, x * dyn);
+        // who plays in this bar (auto-mix), and a little room under the sung melody
+        const mx = L.autoMix ? bandMix(L.drumPlan[bar]) : FULL_MIX;
+        const singing =
+          L.singOn && !!L.melody?.bars[bar]?.notes.some((n) => n.deg !== null);
+        const duck = singing ? 0.85 : 1;
+        const on = (level: number) => level >= MIX_FLOOR;
+        const volM = (x: number, level: number) =>
+          Math.min(1, x * dyn * level * duck);
 
         // 6/8 clicks on the two main beats only (pulses 1 and 4), not every 8th.
         if (L.clickOn && (!compound || beat % 3 === 0))
           click(session, when, beat === 0);
-        if (L.drumsOn) drums(session, when, beat, L.beatsPerBar, beatSec);
+        if (L.drumsOn) {
+          const dp = L.drumPlan[bar];
+          const dc: DrumContext = {
+            genre: L.genre,
+            kind: dp?.kind,
+            barInSection: dp?.barInSection,
+            sectionBars: dp?.sectionBars,
+            nextKind: dp?.nextKind,
+            level: dyn,
+          };
+          drums(session, when, beat, L.beatsPerBar, beatSec, dc);
+        }
 
         /* ---- bass (root only) and strings (1-5-1 power chord) ---- */
-        if (L.bassOn || L.stringsOn) {
+        if ((L.bassOn && on(mx.bass)) || (L.stringsOn && on(mx.strings))) {
           const segs = item.bar.segments;
           const starts = segs.map((_, i) =>
             Math.floor((i * L.beatsPerBar) / segs.length),
@@ -547,12 +781,18 @@ export function useSongPlayer({
             const nextStart =
               active + 1 < segs.length ? starts[active + 1] : L.beatsPerBar;
             const length = (nextStart - beat) * beatSec;
-            if (L.bassOn) {
+            if (L.bassOn && on(mx.bass)) {
               const root = bassRoot(chord);
               if (root !== null)
-                bassNote(session, root, when, length * 0.97, vol(0.85));
+                bassNote(
+                  session,
+                  root,
+                  when,
+                  length * 0.97,
+                  volM(0.85, mx.bass),
+                );
             }
-            if (L.stringsOn) {
+            if (L.stringsOn && on(mx.strings)) {
               const notes = stringsPowerChord(chord);
               // a little overlap into the next chord so the section never gaps
               notes?.forEach((m, i) =>
@@ -561,7 +801,7 @@ export function useSongPlayer({
                   m,
                   when,
                   length + 0.1,
-                  vol(i === 0 ? 0.7 : 0.55),
+                  volM(i === 0 ? 0.7 : 0.55, mx.strings),
                 ),
               );
             }
@@ -576,9 +816,11 @@ export function useSongPlayer({
           const to = from + pulse;
           const at = (u: number) => when + ((u - from) / pulse) * beatSec;
 
-          if (L.guitarOn) {
+          if (L.guitarOn && on(mx.guitar)) {
             for (const ev of A.guitar[bar] ?? []) {
               if (ev.u < from || ev.u >= to) continue;
+              // a restrained guitar plays only the down-strokes (a simpler, calmer strum)
+              if (mx.guitar < 0.75 && ev.dir === "up") continue;
               const t0 = at(ev.u + ev.shift);
               const len = (ev.d / pulse) * beatSec * 0.95;
               // down-stroke: every string low to high; up-stroke: top strings only
@@ -597,13 +839,13 @@ export function useSongPlayer({
                   m,
                   t0 + i * spread,
                   len,
-                  ev.vel * (1 - i * 0.03),
+                  ev.vel * (1 - i * 0.03) * mx.guitar * duck,
                 ),
               );
             }
           }
 
-          if (L.fluteLeadOn) {
+          if (L.fluteLeadOn && on(mx.flute)) {
             for (const ev of A.flute[bar] ?? []) {
               if (ev.u < from || ev.u >= to) continue;
               melodyNote(
@@ -612,12 +854,12 @@ export function useSongPlayer({
                 ev.midi,
                 at(ev.u),
                 (ev.d / pulse) * beatSec * 0.95,
-                ev.vel,
+                ev.vel * mx.flute,
               );
             }
           }
 
-          if (L.violinOn) {
+          if (L.violinOn && on(mx.violin)) {
             for (const ev of A.violin[bar] ?? []) {
               if (ev.u < from || ev.u >= to) continue;
               violinNote(
@@ -625,31 +867,32 @@ export function useSongPlayer({
                 ev.midi,
                 at(ev.u),
                 (ev.d / pulse) * beatSec * 0.97,
-                ev.vel,
+                ev.vel * mx.violin,
               );
             }
           }
         }
 
         /* ---- extra percussion (independent of chord changes) ---- */
-        if (L.shakerOn) {
+        if (L.shakerOn && on(mx.shaker)) {
           // soft 8th-note shaker feel
-          shakerNote(session, when, beat === 0 ? 0.45 : 0.35);
+          shakerNote(session, when, (beat === 0 ? 0.45 : 0.35) * mx.shaker);
           if (!compound) {
-            shakerNote(session, when + beatSec * 0.5, 0.28);
+            shakerNote(session, when + beatSec * 0.5, 0.28 * mx.shaker);
           }
         }
         if (
           L.tambourineOn &&
+          on(mx.tambourine) &&
           (beat === 1 || beat === 3 || (compound && beat === 3))
         ) {
-          tambourineNote(session, when, 0.55);
+          tambourineNote(session, when, 0.55 * mx.tambourine);
         }
-        if (L.percussionOn && beat === 0) {
+        if (L.percussionOn && on(mx.perc) && beat === 0) {
           // light hit on bar one, occasional higher fill on beat 2 of even bars
-          handPercNote(session, when, 0.25, 0.6);
+          handPercNote(session, when, 0.25, 0.6 * mx.perc);
           if (bar % 2 === 1 && L.beatsPerBar >= 3) {
-            handPercNote(session, when + beatSec * 2, 0.7, 0.4);
+            handPercNote(session, when + beatSec * 2, 0.7, 0.4 * mx.perc);
           }
         }
 
@@ -704,21 +947,22 @@ export function useSongPlayer({
                 if (h.kind === "bass") {
                   pianoNote(session, v.bass[0], t, {
                     hold,
-                    velocity: vol(h.vel),
+                    velocity: volM(h.vel, mx.piano),
                     pedal,
                   });
                   if (h.full)
                     pianoNote(session, v.bass[1], t + 0.004, {
                       hold,
-                      velocity: vol(h.vel * 0.58),
+                      velocity: volM(h.vel * 0.58, mx.piano),
                       pedal,
                     });
                 } else {
                   v.hand.forEach((m, i) =>
                     pianoNote(session, m, t + 0.002 + i * st.roll, {
                       hold,
-                      velocity: vol(
+                      velocity: volM(
                         h.vel + (i === v.hand.length - 1 ? 0.06 : 0),
+                        mx.piano,
                       ),
                       pedal,
                     }),
@@ -739,12 +983,12 @@ export function useSongPlayer({
                 // left hand: bass + octave
                 pianoNote(session, v.bass[0], when, {
                   hold,
-                  velocity: vol(0.72),
+                  velocity: volM(0.72, mx.piano),
                   pedal: L.pedalOn,
                 });
                 pianoNote(session, v.bass[1], when + 0.004, {
                   hold,
-                  velocity: vol(0.42),
+                  velocity: volM(0.42, mx.piano),
                   pedal: L.pedalOn,
                 });
                 if (L.pianoStyle === "chords") {
@@ -752,7 +996,10 @@ export function useSongPlayer({
                   v.hand.forEach((m, i) =>
                     pianoNote(session, m, when + 0.006 + i * 0.016, {
                       hold,
-                      velocity: vol(0.5 + (i === v.hand.length - 1 ? 0.08 : 0)),
+                      velocity: volM(
+                        0.5 + (i === v.hand.length - 1 ? 0.08 : 0),
+                        mx.piano,
+                      ),
                       pedal: L.pedalOn,
                     }),
                   );
@@ -771,7 +1018,7 @@ export function useSongPlayer({
                 arpStep++;
                 pianoNote(session, hand[idx], when + s * (beatSec / 2), {
                   hold: Math.max(0.3, remaining - s * (beatSec / 2)) + lift,
-                  velocity: vol(s === 0 ? 0.55 : 0.42),
+                  velocity: volM(s === 0 ? 0.55 : 0.42, mx.piano),
                   pedal: L.pedalOn,
                 });
               }
@@ -867,6 +1114,36 @@ export function useSongPlayer({
     [speak],
   );
 
+  // Play: the band is 100 % samples, so wait for them instead of starting silent.
+  const playFrom = useCallback(
+    (startBar = 0) => {
+      const token = ++playToken.current;
+      let ctx = audioRef.current;
+      if (!ctx || ctx.state === "closed") {
+        ctx = new AudioContext();
+        audioRef.current = ctx;
+      }
+      // resume inside the click, before any await, so the browser allows audio
+      if (ctx.state === "suspended") void ctx.resume();
+
+      if (samplesReady(ctx)) {
+        setSamplesLoading(false);
+        startNow(startBar);
+        return;
+      }
+      setSamplesLoading(true);
+      const c = ctx;
+      // first visit: allow a slow download; later: do not hold Play up for long
+      const patience = sampleStatus(c).loaded.length > 0 ? 8_000 : 45_000;
+      void waitForSamples(c, c.createGain(), patience).then(() => {
+        if (playToken.current !== token) return; // stopped or replaced meanwhile
+        setSamplesLoading(false);
+        startNow(startBar);
+      });
+    },
+    [startNow],
+  );
+
   useEffect(
     () => () => {
       clearTimer();
@@ -922,6 +1199,11 @@ export function useSongPlayer({
     setVoiceURI,
     playFrom,
     stop,
+    /** True while Play is waiting for the instrument samples to download (show a spinner). */
+    samplesLoading,
+    /** The band builds through the song (on by default); off = everyone plays all the time. */
+    autoMix,
+    setAutoMix,
     totalBars: flat.length,
     /** True while the melody is composing: guitar / flute / violin toggles should show as locked. */
     bandLocked,
