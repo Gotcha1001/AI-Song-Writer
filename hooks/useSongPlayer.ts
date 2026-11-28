@@ -55,7 +55,7 @@ const MELODY_SOUND: MelodySound = "flute";
  * section: fullest when the band is small (intro, bridge, outro), lower under a
  * full chorus. Multiplied by the genre factor below.
  */
-const ATMOSPHERE_SECTION: Record<DrumSectionKind, number> = {
+export const ATMOSPHERE_SECTION: Record<DrumSectionKind, number> = {
   intro: 1.15,
   verse: 0.8,
   pre: 0.85,
@@ -64,7 +64,7 @@ const ATMOSPHERE_SECTION: Record<DrumSectionKind, number> = {
   outro: 1.2,
   other: 0.85,
 };
-const ATMOSPHERE_GENRE: Record<ArrangementFamily, number> = {
+export const ATMOSPHERE_GENRE: Record<ArrangementFamily, number> = {
   ambient: 1.3,
   acoustic: 0.95,
   pop: 1,
@@ -1288,5 +1288,11 @@ export function useSongPlayer({
     bandLocked,
     /** Where the band comes from: a stored plan, or the built-in rules. */
     arrangementSource,
+    /** The band as plain data (guitar / flute / violin per bar), for the MIDI export. */
+    arrangement,
+    /** What the drummer plays per bar (section kind, fills), for the MIDI export. */
+    drumPlan,
+    /** Per-bar loudness shape for piano / bass / strings, for the MIDI export. */
+    dynamics,
   };
 }

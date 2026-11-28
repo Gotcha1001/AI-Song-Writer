@@ -671,23 +671,24 @@ const FILL_34: Record<number, FillHit[]> = {
   11: [["snare", 0.9]],
 };
 
+export interface DrumHit {
+  piece: DrumPiece;
+  /** Where in the beat the hit lands, 0 (on the beat) to just under 1. */
+  frac: number;
+  /** 0..1, already scaled by the bar's level and the section feel. */
+  vel: number;
+}
+
 /**
- * One scheduler beat of a groove.
- *   4/4: `beat` is a quarter note (4 sixteenth steps per call)
- *   3/4: `beat` is a quarter note, waltz groove
- *   6/8: `beat` is an eighth-note pulse, kick on 1, snare on 4
- * Pass a DrumContext and the drummer plays like one: a groove for the genre,
- * a thin intro, open hats in the chorus, a crash on the downbeat of a chorus,
- * and a fill into the next section. Without a context it plays a plain pop beat.
+ * The hits of one scheduler beat, as plain data (no audio). `drums()` plays
+ * them and the MIDI export writes them, so both always agree.
  */
-export function drums(
-  s: Session,
-  when: number,
+export function drumBeatHits(
   beat: number,
   beatsPerBar: number,
-  beatSeconds: number,
   dc: DrumContext = {},
-): void {
+): DrumHit[] {
+  const out: DrumHit[] = [];
   const kind = dc.kind ?? "other";
   const level = dc.level ?? 1;
   const nb = dc.sectionBars ?? 0;
@@ -702,7 +703,7 @@ export function drums(
 
   const hit = (piece: DrumPiece, frac: number, v: number) => {
     if (v <= 0) return;
-    drumHit(s, piece, when + frac * beatSeconds, v * level * mul);
+    out.push({ piece, frac, vel: v * level * mul });
   };
 
   // crash on the first downbeat of a chorus (and the outro)
@@ -714,14 +715,14 @@ export function drums(
   if (beatsPerBar === 6) {
     if (lastBar && beat >= 4) {
       hit("snare", 0, beat === 4 ? 0.6 : 0.9);
-      return;
+      return out;
     }
     if (beat === 0) hit("kick", 0, 0.9);
     else if (beat === 3 && !thin) hit("snare", 0, 0.8);
     else if (beat === 2 && chorus) hit("kick", 0, 0.5);
     if (chorus && beat === 5) hit("openHat", 0, 0.65);
     else hit("hat", 0, beat % 3 === 0 ? 0.65 : 0.35);
-    return;
+    return out;
   }
 
   /* ---- 3/4 and 4/4: four sixteenth steps per beat ---- */
@@ -759,5 +760,28 @@ export function drums(
     if (openHere) hit("openHat", frac, 0.7);
     else if (g.hat[step] > 0)
       hit("hat", frac, g.hat[step] * (kind === "pre" ? 1.1 : 1));
+  }
+  return out;
+}
+
+/**
+ * One scheduler beat of a groove.
+ *   4/4: `beat` is a quarter note (4 sixteenth steps per call)
+ *   3/4: `beat` is a quarter note, waltz groove
+ *   6/8: `beat` is an eighth-note pulse, kick on 1, snare on 4
+ * Pass a DrumContext and the drummer plays like one: a groove for the genre,
+ * a thin intro, open hats in the chorus, a crash on the downbeat of a chorus,
+ * and a fill into the next section. Without a context it plays a plain pop beat.
+ */
+export function drums(
+  s: Session,
+  when: number,
+  beat: number,
+  beatsPerBar: number,
+  beatSeconds: number,
+  dc: DrumContext = {},
+): void {
+  for (const h of drumBeatHits(beat, beatsPerBar, dc)) {
+    drumHit(s, h.piece, when + h.frac * beatSeconds, h.vel);
   }
 }

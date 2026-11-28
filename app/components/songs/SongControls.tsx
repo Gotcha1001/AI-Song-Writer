@@ -60,7 +60,7 @@ interface SongControlsProps {
   /** Download the melody as sheet music (PDF). */
   onDownloadSheet: () => void;
   sheetBusy: boolean;
-  /** Download the melody (and chords) as a MIDI file. */
+  /** Download the whole band as MIDI: every instrument on its own, plus one combined file. */
   onDownloadMidi: () => void;
   midiBusy: boolean;
   /** Download everything together in one ZIP. */
@@ -464,16 +464,17 @@ export function SongControls(p: SongControlsProps) {
             size="sm"
             onClick={p.onDownloadMidi}
             disabled={p.midiBusy}
-            title="The sung melody with lyrics attached, plus a piano chord track. Opens in any music app or DAW."
+            title="A ZIP with one combined MIDI file and one file per instrument: melody, piano, bass, strings, guitar, flute, violin, pad, drums, percussion. Opens in any music app or DAW."
           >
-            <FileMusic /> {p.midiBusy ? "Making MIDI…" : "Melody (MIDI)"}
+            <FileMusic />{" "}
+            {p.midiBusy ? "Making MIDI…" : "All instruments (MIDI)"}
           </Button>
           <Button
             size="sm"
             variant="secondary"
             onClick={p.onDownloadAll}
             disabled={p.bundleBusy}
-            title="Lyrics & chords (PDF), melody sheet (PDF) and melody (MIDI) in one ZIP"
+            title="Lyrics & chords (PDF), melody sheet (PDF) and all MIDI files in one ZIP"
           >
             <Package /> {p.bundleBusy ? "Packing…" : "Download all (ZIP)"}
           </Button>
