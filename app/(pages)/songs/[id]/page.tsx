@@ -263,16 +263,26 @@ export default function SongPage() {
     }
   };
 
+  // The whole band, exactly as the player has it (arrangement, drums, auto-mix).
+  const midiOptions = (m: NonNullable<typeof melody>) => ({
+    title: song.title,
+    bpm: player.bpm,
+    melody: m,
+    band: {
+      arrangement: player.arrangement,
+      drumPlan: player.drumPlan,
+      dynamics: player.dynamics,
+      genre: song.genre,
+      autoMix: player.autoMix,
+    },
+  });
+
   const downloadMidi = () => {
     if (!melody) return;
     setMidiBusy(true);
     try {
       warnIfPlaceholder();
-      downloadSongMidi({
-        title: song.title,
-        bpm: player.bpm,
-        melody,
-      });
+      downloadSongMidi(midiOptions(melody));
     } catch {
       toast.error("Couldn't make the MIDI file. Please try again.");
     } finally {
@@ -285,11 +295,11 @@ export default function SongPage() {
     setBundleBusy(true);
     try {
       warnIfPlaceholder();
-      await downloadSongBundle(pdfOptions(), sheetOptions(melody), {
-        title: song.title,
-        bpm: player.bpm,
-        melody,
-      });
+      await downloadSongBundle(
+        pdfOptions(),
+        sheetOptions(melody),
+        midiOptions(melody),
+      );
     } catch {
       toast.error("Couldn't make the download. Please try again.");
     } finally {

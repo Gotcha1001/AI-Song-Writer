@@ -164,7 +164,7 @@ const SHOWCASE: Slide[] = [
     src: "/studio.jpg",
     tag: "STUDIO",
     title: "Take it into your DAW",
-    line: "Melody, chords, bass and strings in one MIDI file.",
+    line: "Every instrument as its own MIDI file, plus one with the whole band.",
     icon: SlidersHorizontal,
     tint: "#ff2e97",
   },

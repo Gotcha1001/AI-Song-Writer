@@ -1,13 +1,13 @@
 // lib/songDownload.ts
 // Browser downloads for a song:
 //   - the melody as sheet music (PDF)
-//   - the melody as a MIDI file
-//   - everything in one ZIP: lyrics + chords (PDF), melody sheet (PDF), melody (MIDI)
-import type { Melody } from "@/lib/melody";
+//   - the whole band as MIDI: one ZIP with every instrument in its own .mid
+//     plus one combined .mid with all of them together
+//   - everything in one ZIP: lyrics + chords (PDF), melody sheet (PDF) and the MIDI files
 import { buildMelodyPdf, type MelodyPdfOptions } from "@/lib/melodyPdf";
-import { buildSongMidi } from "@/lib/songMidi";
+import { buildSongMidiSet, type SongMidiOptions } from "@/lib/songMidi";
 import { buildSongPdf, type SongPdfOptions } from "@/lib/songPdf";
-import { buildZip } from "@/lib/zip";
+import { buildZip, type ZipEntry } from "@/lib/zip";
 
 export function fileSlug(title: string): string {
   const slug = title
@@ -34,17 +34,30 @@ function saveBlob(blob: Blob, fileName: string): void {
 const toBlob = (data: Uint8Array, type: string) =>
   new Blob([new Uint8Array(data)], { type });
 
-export interface SongMidiDownload {
-  title: string;
-  bpm: number;
-  melody: Melody;
-  includeChords?: boolean;
+export type SongMidiDownload = SongMidiOptions;
+
+/** The MIDI files of a song as ZIP entries: one combined file, then one file per instrument. */
+function midiEntries(o: SongMidiDownload, folder = ""): ZipEntry[] {
+  const slug = fileSlug(o.title);
+  const { stems, combined } = buildSongMidiSet(o);
+  return [
+    { name: `${folder}${slug}-all-instruments.mid`, data: combined },
+    ...stems.map((s) => ({
+      name: `${folder}instruments/${slug}-${String(s.order).padStart(2, "0")}-${s.id}.mid`,
+      data: s.bytes,
+    })),
+  ];
 }
 
-/** Downloads the melody (and chords) as a .mid file. */
+/**
+ * Downloads a ZIP with the whole band as MIDI: `<song>-all-instruments.mid`
+ * (everything together) and an `instruments/` folder with one file per
+ * instrument (melody, piano, bass, strings, guitar, flute, violin, pad,
+ * drums, percussion).
+ */
 export function downloadSongMidi(o: SongMidiDownload): void {
-  const bytes = buildSongMidi(o);
-  saveBlob(toBlob(bytes, "audio/midi"), `${fileSlug(o.title)}-melody.mid`);
+  const zip = buildZip(midiEntries(o));
+  saveBlob(toBlob(zip, "application/zip"), `${fileSlug(o.title)}-midi.zip`);
 }
 
 /** Downloads the melody as printable sheet music (PDF). */
@@ -57,7 +70,7 @@ export async function downloadMelodySheetPdf(
 
 /**
  * Downloads one ZIP holding the lyrics + chords PDF, the melody sheet PDF
- * and the melody MIDI.
+ * and a `midi/` folder (combined file + one file per instrument).
  */
 export async function downloadSongBundle(
   pdf: SongPdfOptions,
@@ -78,7 +91,7 @@ export async function downloadSongBundle(
       name: `${slug}-melody-sheet.pdf`,
       data: new Uint8Array(sheetDoc.output("arraybuffer")),
     },
-    { name: `${slug}-melody.mid`, data: buildSongMidi(midi) },
+    ...midiEntries(midi, "midi/"),
   ]);
   saveBlob(toBlob(zip, "application/zip"), `${slug}.zip`);
 }
