@@ -130,12 +130,24 @@ export function SongControls(p: SongControlsProps) {
         <div className="flex items-center gap-2">
           <Button
             onClick={() =>
-              player.playing ? player.stop() : player.playFrom(0)
+              player.playing || player.samplesLoading
+                ? player.stop()
+                : player.playFrom(0)
             }
-            aria-label={player.playing ? "Stop" : "Play from the top"}
+            aria-label={
+              player.playing
+                ? "Stop"
+                : player.samplesLoading
+                  ? "Cancel loading"
+                  : "Play from the top"
+            }
           >
-            {player.playing ? <Pause /> : <Play />}
-            {player.playing ? "Stop" : "Play"}
+            {player.playing || player.samplesLoading ? <Pause /> : <Play />}
+            {player.playing
+              ? "Stop"
+              : player.samplesLoading
+                ? "Loading instruments…"
+                : "Play"}
           </Button>
           <Button
             variant={player.loop ? "default" : "outline"}
@@ -201,6 +213,12 @@ export function SongControls(p: SongControlsProps) {
           label="Strings (1-5-1)"
           checked={player.stringsOn}
           onChange={player.setStringsOn}
+        />
+        <Toggle
+          id="snd-automix"
+          label="Auto-mix (band builds)"
+          checked={player.autoMix}
+          onChange={player.setAutoMix}
         />
         <p className="text-xs text-muted-foreground">
           Tap any bar to start from there.
