@@ -2,8 +2,11 @@
 // Plans the "band" parts that sit around the sung melody, so the extra
 // instruments sound played rather than held:
 //
-//   - Guitar: a strummed acoustic rhythm guitar. The whole chord is strummed in a
-//     pattern (down / up strokes), with a fuller pattern in choruses.
+//   - Guitar: a fingerpicked acoustic guitar. The chord is spelled out as an
+//     arpeggio, one string at a time (bass note on the strong beats, upper
+//     strings in between), so it rings like a real player and not like a
+//     strummed backing track. Choruses are busier; the guitar leaves gaps
+//     where it would sit on top of the sung note.
 //   - Flute: a counter-melody. It only plays in the gaps where the vocal rests
 //     (call and response), moves by step, and lands on chord tones. It is not
 //     constant: it answers at the end of phrases and sits out the rest.
@@ -12,21 +15,23 @@
 //     and away from the flute's notes, and comes and goes in 2-bar blocks.
 //
 // The parts follow the song's genre (see lib/genreArrangement.ts): rock drives
-// in eighths, latin syncopates, country picks "boom-chick", ambient rolls slow
-// chords, jazz comps sparsely, and the flute / violin come in more or less.
+// root-fifth-octave, latin syncopates, country plays Travis picking, ambient
+// lets slow arpeggios ring, jazz comps sparsely, and the flute / violin come
+// in more or less.
 //
 // Song-shape awareness (so it sounds produced, not looped):
 //   - Repeats differ: every section gets an occurrence number in its seed, so
-//     Verse 2 is not a copy of Verse 1 (extra up-strokes, different answers).
+//     Verse 2 is not a copy of Verse 1 (extra passing notes, different answers).
 //   - The LAST chorus (when there are two or more) gets a lift: louder, busier
-//     strums, the violin always plays, and the flute sings higher.
+//     picking, the violin always plays, and the flute sings higher.
 //   - The flute echoes the vocal hook (a diatonic third above, or inverted)
 //     in choruses instead of a generic fill.
 //   - The violin plays a moving line in choruses (chord tones joined by passing
 //     and approach notes) instead of one held note.
 //   - The last bar of a section gets a drum-less "fill" into the next one
 //     (a build into a chorus, lighter into anything else).
-//   - Intros start soft and grow, outros fade and the final chord rolls out.
+//   - Intros start soft and grow, outros fade and the final chord rolls out
+//     (the only places the whole chord is played at once, slowly).
 //
 // The plan is pure data (no audio) and the same every time for the same song.
 // Time is measured in sixteenth notes, like lib/melody.ts.
@@ -61,11 +66,14 @@ export interface StrumEvent {
   d: number;
   /** Late-ness in sixteenths (0 - 0.12): a human hand is never exactly on the grid. */
   shift: number;
-  /** The chord, low string to high string (MIDI). */
+  /**
+   * Low string to high string (MIDI). ONE note = a single picked string (the
+   * fingerpicked arpeggio); several = a chord rolled string by string.
+   */
   notes: number[];
   vel: number;
   dir: "down" | "up";
-  /** Multiplies the gap between strings (1 = normal strum, 3 = slow roll). */
+  /** Multiplies the gap between strings of a rolled chord (1 = normal, 3 = slow roll). */
   spread: number;
 }
 
@@ -259,173 +267,272 @@ function vocalSpans(melody: Melody | null, bars: number, U: number): Span[] {
   return out;
 }
 
-/* ---------------------------- rhythm guitar (strum) ---------------------------- */
+/* ------------------------ rhythm guitar (fingerpicked) ------------------------ */
 
-interface Hit {
+// The guitar is FINGERPICKED, not strummed. Strumming a whole block chord on a
+// fixed down/up pattern is what made it sound like a cheesy backing track.
+// Instead every bar is a small arpeggio pattern:
+//
+//   - the "thumb" plays the bass note (root, then the fifth) on the strong beats
+//   - the "fingers" pick the upper strings in between, so the chord is spelled
+//     out one string at a time and rings into the next note, like a real player
+//   - the chord is only ever rolled as a whole at the very start and the very end
+//   - repeats differ, the last chorus gets busier, the end of a section plays a
+//     little run into the next one, and the guitar steps out of the singer's way
+//
+// Every event is still a StrumEvent, so the player and any stored plan keep
+// working unchanged: an event with ONE note is a picked string, an event with
+// several notes is a rolled chord.
+
+/**
+ * Which string of the voicing (low to high) a pick plays:
+ *   0 = root (bass), 1 = fifth, 2 = root an octave up, 3 = third, 4 = top note.
+ */
+type Slot = 0 | 1 | 2 | 3 | 4;
+
+interface Pick {
+  /** Start inside the bar, in sixteenths. */
   u: number;
-  dir: "down" | "up";
+  slot: Slot;
   vel: number;
-  /** Which strings: the whole chord, only the low ones ("boom"), or the top ones ("chick"). */
-  part?: "all" | "low" | "top";
-  spread?: number;
+  /** Ring time in sixteenths (default: bass rings to the next chord, others ~10). */
+  ring?: number;
 }
-const D = (u: number, vel: number, part?: Hit["part"]): Hit => ({
+const P = (u: number, slot: Slot, vel: number, ring?: number): Pick => ({
   u,
-  dir: "down",
+  slot,
   vel,
-  part,
-});
-const Up = (u: number, vel: number, part?: Hit["part"]): Hit => ({
-  u,
-  dir: "up",
-  vel,
-  part,
-});
-const Roll = (u: number, vel: number): Hit => ({
-  u,
-  dir: "down",
-  vel,
-  spread: 3,
+  ring,
 });
 
-// Strum patterns on the sixteenth grid. Verses are calm, choruses drive.
-const PATTERNS: Record<number, Record<Kind, Hit[]>> = {
+// Pick patterns on the sixteenth grid. Verses are airy, choruses drive.
+// 3/4 (12 sixteenths) and 6/8 (12 sixteenths, two groups of 6) have their own.
+const PICKS: Record<number, Record<Kind, Pick[]>> = {
   4: {
     chorus: [
-      D(0, 1),
-      D(4, 0.72),
-      Up(6, 0.5),
-      Up(10, 0.55),
-      D(12, 0.78),
-      Up(14, 0.5),
+      P(0, 0, 1),
+      P(2, 2, 0.55),
+      P(4, 3, 0.7),
+      P(6, 4, 0.6),
+      P(8, 1, 0.85),
+      P(10, 3, 0.55),
+      P(12, 4, 0.7),
+      P(14, 3, 0.55),
     ],
-    verse: [D(0, 0.95), Up(6, 0.45), D(8, 0.7), Up(10, 0.5), Up(14, 0.4)],
-    bridge: [D(0, 0.9), Up(6, 0.4), D(8, 0.7), Up(14, 0.4)],
-    other: [D(0, 0.9), D(8, 0.65)],
+    verse: [
+      P(0, 0, 0.9),
+      P(2, 2, 0.45),
+      P(4, 3, 0.55),
+      P(8, 1, 0.72),
+      P(10, 3, 0.48),
+      P(12, 4, 0.55),
+      P(14, 3, 0.42),
+    ],
+    bridge: [
+      P(0, 0, 0.85),
+      P(4, 2, 0.5),
+      P(8, 1, 0.6),
+      P(10, 3, 0.45),
+      P(12, 4, 0.5),
+    ],
+    other: [P(0, 0, 0.8), P(4, 3, 0.5), P(8, 1, 0.6), P(12, 4, 0.5)],
   },
   3: {
-    chorus: [D(0, 1), D(4, 0.7), Up(6, 0.5), D(8, 0.7), Up(10, 0.5)],
-    verse: [D(0, 0.95), D(4, 0.6), Up(6, 0.45), Up(10, 0.45)],
-    bridge: [D(0, 0.9), Up(6, 0.4), D(8, 0.6)],
-    other: [D(0, 0.9), Up(6, 0.4)],
+    chorus: [
+      P(0, 0, 1),
+      P(2, 2, 0.5),
+      P(4, 3, 0.65),
+      P(6, 4, 0.55),
+      P(8, 3, 0.65),
+      P(10, 2, 0.5),
+    ],
+    verse: [P(0, 0, 0.9), P(4, 3, 0.55), P(6, 4, 0.45), P(8, 3, 0.5)],
+    bridge: [P(0, 0, 0.85), P(4, 3, 0.5), P(8, 4, 0.5)],
+    other: [P(0, 0, 0.8), P(6, 3, 0.45)],
   },
   6: {
-    chorus: [D(0, 1), D(4, 0.65), D(6, 0.85), Up(8, 0.5), Up(10, 0.55)],
-    verse: [D(0, 0.95), D(6, 0.75), Up(8, 0.45), Up(10, 0.5)],
-    bridge: [D(0, 0.9), D(6, 0.65)],
-    other: [D(0, 0.9), D(6, 0.65)],
+    chorus: [
+      P(0, 0, 1),
+      P(2, 2, 0.5),
+      P(4, 3, 0.6),
+      P(6, 1, 0.8),
+      P(8, 3, 0.55),
+      P(10, 4, 0.6),
+    ],
+    verse: [
+      P(0, 0, 0.9),
+      P(2, 2, 0.42),
+      P(4, 3, 0.5),
+      P(6, 1, 0.7),
+      P(8, 3, 0.48),
+      P(10, 4, 0.5),
+    ],
+    bridge: [P(0, 0, 0.85), P(4, 3, 0.5), P(6, 1, 0.65), P(10, 4, 0.5)],
+    other: [P(0, 0, 0.8), P(6, 1, 0.6)],
   },
 };
 
-// Genre patterns (4/4, sixteenth grid). Anything not listed falls back to PATTERNS.
-const GENRE_PATTERNS: Partial<Record<ArrangementFamily, Record<Kind, Hit[]>>> =
-  {
-    rock: {
-      // all down-strokes in eighths in the chorus, steady quarters in the verse
-      chorus: [
-        D(0, 1),
-        D(2, 0.6),
-        D(4, 0.8),
-        D(6, 0.6),
-        D(8, 0.9),
-        D(10, 0.6),
-        D(12, 0.8),
-        D(14, 0.6),
-      ],
-      verse: [D(0, 0.95), D(4, 0.6), D(8, 0.8), D(12, 0.6)],
-      bridge: [D(0, 0.9), D(8, 0.75)],
-      other: [D(0, 0.9), D(8, 0.7)],
-    },
-    latin: {
-      // 3-3-2 syncopation
-      chorus: [
-        D(0, 1),
-        Up(3, 0.55),
-        D(6, 0.8),
-        D(8, 0.75),
-        Up(11, 0.55),
-        D(14, 0.65),
-      ],
-      verse: [D(0, 0.95), Up(3, 0.45), D(6, 0.7), Up(10, 0.5), Up(14, 0.45)],
-      bridge: [D(0, 0.9), Up(6, 0.5), D(8, 0.65)],
-      other: [D(0, 0.85), D(6, 0.6)],
-    },
-    acoustic: {
-      // country / folk "boom-chick": bass note, then the chord
-      chorus: [
-        D(0, 1, "low"),
-        D(4, 0.65, "top"),
-        Up(6, 0.45, "top"),
-        D(8, 0.85, "low"),
-        D(12, 0.65, "top"),
-        Up(14, 0.45, "top"),
-      ],
-      verse: [
-        D(0, 0.95, "low"),
-        D(4, 0.55, "top"),
-        D(8, 0.75, "low"),
-        D(12, 0.55, "top"),
-      ],
-      bridge: [D(0, 0.9, "low"), D(8, 0.7, "top")],
-      other: [D(0, 0.85, "low"), D(8, 0.6, "top")],
-    },
-    jazz: {
-      // sparse comping on the off-beats
-      chorus: [
-        D(0, 0.8, "top"),
-        Up(6, 0.55, "top"),
-        D(10, 0.6, "top"),
-        Up(14, 0.45, "top"),
-      ],
-      verse: [D(0, 0.75, "top"), Up(6, 0.5, "top"), D(12, 0.55, "top")],
-      bridge: [D(0, 0.7, "top"), Up(6, 0.45, "top")],
-      other: [D(0, 0.65, "top")],
-    },
-    dance: {
-      // four on the floor, with off-beat stabs in the chorus
-      chorus: [
-        D(0, 1),
-        Up(2, 0.5),
-        D(4, 0.75),
-        Up(6, 0.5),
-        D(8, 0.9),
-        Up(10, 0.5),
-        D(12, 0.75),
-        Up(14, 0.5),
-      ],
-      verse: [D(0, 0.9), D(4, 0.6), D(8, 0.8), D(12, 0.6)],
-      bridge: [D(0, 0.85), D(8, 0.7)],
-      other: [D(0, 0.8), D(8, 0.6)],
-    },
-    ambient: {
-      // slow rolled chords that ring
-      chorus: [Roll(0, 0.75), Roll(8, 0.5)],
-      verse: [Roll(0, 0.7)],
-      bridge: [Roll(0, 0.65)],
-      other: [Roll(0, 0.6)],
-    },
-  };
-
-const AMBIENT_ANY_METER: Record<Kind, Hit[]> = {
-  chorus: [Roll(0, 0.7)],
-  verse: [Roll(0, 0.65)],
-  bridge: [Roll(0, 0.6)],
-  other: [Roll(0, 0.55)],
+// Genre patterns (4/4, sixteenth grid). Anything not listed falls back to PICKS.
+const GENRE_PICKS: Partial<Record<ArrangementFamily, Record<Kind, Pick[]>>> = {
+  rock: {
+    // pulsing root-fifth-octave picking, drives without strumming
+    chorus: [
+      P(0, 0, 1),
+      P(2, 1, 0.6),
+      P(4, 2, 0.75),
+      P(6, 1, 0.6),
+      P(8, 0, 0.9),
+      P(10, 1, 0.6),
+      P(12, 2, 0.78),
+      P(14, 4, 0.65),
+    ],
+    verse: [
+      P(0, 0, 0.9),
+      P(4, 2, 0.55),
+      P(6, 3, 0.5),
+      P(8, 1, 0.78),
+      P(12, 3, 0.55),
+      P(14, 4, 0.5),
+    ],
+    bridge: [P(0, 0, 0.9), P(8, 1, 0.75), P(12, 3, 0.5)],
+    other: [P(0, 0, 0.85), P(8, 1, 0.65)],
+  },
+  latin: {
+    // 3-3-2 syncopation, thumb on the bass, fingers on the off-beats
+    chorus: [
+      P(0, 0, 1),
+      P(3, 3, 0.55),
+      P(6, 1, 0.8),
+      P(8, 4, 0.6),
+      P(11, 3, 0.55),
+      P(14, 2, 0.65),
+    ],
+    verse: [
+      P(0, 0, 0.9),
+      P(3, 3, 0.5),
+      P(6, 1, 0.7),
+      P(8, 4, 0.5),
+      P(14, 2, 0.5),
+    ],
+    bridge: [P(0, 0, 0.85), P(3, 3, 0.5), P(6, 1, 0.65), P(10, 4, 0.5)],
+    other: [P(0, 0, 0.8), P(6, 3, 0.5), P(10, 4, 0.45)],
+  },
+  acoustic: {
+    // country / folk: Travis picking, the thumb alternates root and fifth
+    chorus: [
+      P(0, 0, 1),
+      P(2, 3, 0.55),
+      P(4, 1, 0.78),
+      P(6, 4, 0.6),
+      P(8, 0, 0.88),
+      P(10, 3, 0.55),
+      P(12, 1, 0.78),
+      P(14, 4, 0.6),
+    ],
+    verse: [
+      P(0, 0, 0.9),
+      P(2, 3, 0.45),
+      P(4, 1, 0.7),
+      P(6, 4, 0.5),
+      P(8, 0, 0.78),
+      P(10, 3, 0.45),
+      P(12, 1, 0.7),
+      P(14, 4, 0.5),
+    ],
+    bridge: [
+      P(0, 0, 0.85),
+      P(4, 1, 0.6),
+      P(6, 3, 0.45),
+      P(8, 0, 0.75),
+      P(12, 1, 0.6),
+      P(14, 4, 0.45),
+    ],
+    other: [P(0, 0, 0.8), P(4, 1, 0.55), P(8, 0, 0.7), P(12, 1, 0.5)],
+  },
+  jazz: {
+    // sparse comping on the upper strings, the bass instrument has the roots
+    chorus: [
+      P(0, 2, 0.75),
+      P(6, 3, 0.55),
+      P(8, 4, 0.5),
+      P(11, 3, 0.5),
+      P(14, 4, 0.45),
+    ],
+    verse: [P(0, 2, 0.7), P(6, 3, 0.5), P(12, 4, 0.5)],
+    bridge: [P(0, 3, 0.65), P(8, 4, 0.5)],
+    other: [P(0, 3, 0.6)],
+  },
+  dance: {
+    // a steady rising and falling pluck
+    chorus: [
+      P(0, 0, 1),
+      P(2, 2, 0.55),
+      P(4, 3, 0.7),
+      P(6, 4, 0.6),
+      P(8, 3, 0.75),
+      P(10, 2, 0.55),
+      P(12, 3, 0.7),
+      P(14, 4, 0.6),
+    ],
+    verse: [
+      P(0, 0, 0.9),
+      P(2, 2, 0.45),
+      P(4, 3, 0.6),
+      P(6, 4, 0.5),
+      P(8, 1, 0.7),
+      P(10, 2, 0.45),
+      P(12, 3, 0.6),
+      P(14, 4, 0.5),
+    ],
+    bridge: [P(0, 0, 0.85), P(4, 3, 0.55), P(8, 4, 0.55), P(12, 3, 0.5)],
+    other: [P(0, 0, 0.8), P(8, 3, 0.55)],
+  },
+  ambient: {
+    // slow arpeggios that ring and overlap
+    chorus: [P(0, 0, 0.75), P(4, 3, 0.45), P(8, 1, 0.5), P(12, 4, 0.45)],
+    verse: [P(0, 0, 0.7), P(4, 3, 0.4), P(8, 4, 0.42), P(12, 3, 0.38)],
+    bridge: [P(0, 0, 0.65), P(6, 3, 0.4), P(12, 4, 0.4)],
+    other: [P(0, 0, 0.6), P(8, 3, 0.4)],
+  },
 };
 
-function strumTable(
+/** Slow arpeggio for ambient music in 3/4 or 6/8: one pick per beat group. */
+function ambientPicks(U: number, beat: number): Record<Kind, Pick[]> {
+  const groups = Math.max(1, Math.round(U / beat));
+  const cycle: Slot[] = [0, 3, 1, 4];
+  const make = (vel: number): Pick[] => {
+    const out: Pick[] = [];
+    for (let k = 0; k < groups; k++) {
+      out.push(
+        P(k * beat, cycle[k % cycle.length], vel * (k === 0 ? 1 : 0.62)),
+      );
+    }
+    return out;
+  };
+  return {
+    chorus: make(0.75),
+    verse: make(0.68),
+    bridge: make(0.62),
+    other: make(0.58),
+  };
+}
+
+function pickTable(
   family: ArrangementFamily,
   beatsPerBar: number,
-): Record<Kind, Hit[]> {
-  if (family === "ambient" && beatsPerBar !== 4) return AMBIENT_ANY_METER;
-  if (beatsPerBar === 4) return GENRE_PATTERNS[family] ?? PATTERNS[4];
-  return PATTERNS[beatsPerBar] ?? PATTERNS[4];
+  U: number,
+  beat: number,
+): Record<Kind, Pick[]> {
+  if (family === "ambient" && beatsPerBar !== 4) return ambientPicks(U, beat);
+  if (beatsPerBar === 4) return GENRE_PICKS[family] ?? PICKS[4];
+  return PICKS[beatsPerBar] ?? PICKS[4];
 }
 
 /**
- * The whole chord as a guitarist would grip it, low string to high string:
+ * The chord as a guitarist would grip it, low string to high string:
  * root, fifth, octave, third (and the seventh / ninth if the chord has one).
  * Roughly A2 up to the E above middle C. Slash chords put the slash note low.
+ * The slots of a Pick index into this list.
  */
 function guitarVoicing(chord: string): number[] | null {
   const t = chordTones(chord);
@@ -458,96 +565,145 @@ function planGuitar(
   U: number,
   beatsPerBar: number,
   family: ArrangementFamily,
+  vocal: Span[],
 ): StrumEvent[][] {
-  const table = strumTable(family, beatsPerBar);
+  const beat = beatUnits(beatsPerBar);
+  const groups = Math.max(1, Math.round(U / beat));
+  const table = pickTable(family, beatsPerBar, U, beat);
   const cache = new Map<string, number[] | null>();
   const voicing = (c: string) => {
     if (!cache.has(c)) cache.set(c, guitarVoicing(c));
     return cache.get(c) ?? null;
   };
-  const pulse = U / beatsPerBar;
-  const beat = beatUnits(beatsPerBar);
-  const groups = Math.max(1, Math.round(U / beat));
-  // jazz / country comp on the top strings only, everything else on all of them
-  const thin: Hit["part"] = family === "jazz" ? "top" : undefined;
+  // ambient notes ring longer, jazz comping is shorter and drier
+  const sustain = family === "ambient" ? 1.8 : family === "jazz" ? 0.75 : 1;
+  // jazz leaves the roots to the bass, so it keeps its upper-string comping
+  const bassOnChange = family !== "jazz";
 
-  return info.map((b) => {
+  /** The sung note sounding at an absolute sixteenth, if any. */
+  const sungAt = (abs: number): number | null => {
+    for (const s of vocal) if (s.s <= abs && abs < s.e) return s.midi;
+    return null;
+  };
+
+  return info.map((b, bi) => {
     const rand = rng(hash(`g|${b.name}|${b.occ}|${b.pos}`));
-    let hits: Hit[];
+    const nextChord = info[bi + 1]?.starts[0]?.chord ?? null;
 
-    if (b.last) {
-      // one big final strum, rolled slowly so it rings out
-      hits = [{ u: 0, dir: "down", vel: 1, spread: 2 }];
-    } else if (b.intro && b.pos === 0) {
-      // the song opens with a single soft, rolled chord
-      hits = [{ u: 0, dir: "down", vel: 0.65, spread: 2 }];
-    } else {
-      hits = table[b.kind].map((h) => ({ ...h }));
+    /* The very end of the song, and a one-chord opening bar: ONE chord, rolled
+       slowly from the lowest string to the highest, so it rings out. */
+    const rolled = b.last || (b.intro && b.pos === 0 && b.starts.length <= 1);
+    if (rolled) {
+      const chord = b.starts[0]?.chord;
+      const notes = chord ? voicing(chord) : null;
+      if (!notes) return [];
+      return [
+        {
+          u: 0,
+          d: b.last ? U + 8 : U,
+          shift: 0,
+          notes,
+          vel: b.last ? 1 : clamp(0.65 * b.gain, 0.1, 1),
+          dir: "down" as const,
+          spread: b.last ? 3 : 2.5,
+        },
+      ];
+    }
 
-      // repeats differ: later verses pick up a few extra up-strokes
-      if (b.kind === "verse" && b.occ >= 1 && family !== "ambient") {
-        const chance = 0.45 * Math.min(b.occ, 2);
-        for (let k = 0; k < beatsPerBar; k++) {
-          const u = Math.round(k * pulse + pulse / 2);
-          if (u < U && !hits.some((h) => h.u === u) && rand() < chance) {
-            hits.push(Up(u, 0.4, thin));
-          }
+    let picks: Pick[] = table[b.kind].map((p) => ({ ...p }));
+    const has = (u: number) => picks.some((p) => p.u === u);
+    const offbeat = (k: number) => k * beat + Math.round(beat / 2);
+
+    // repeats differ: later verses pick up a few extra passing notes
+    if (b.kind === "verse" && b.occ >= 1 && family !== "ambient") {
+      const chance = 0.45 * Math.min(b.occ, 2);
+      for (let k = 0; k < groups; k++) {
+        const u = offbeat(k);
+        if (u < U && !has(u) && rand() < chance) {
+          picks.push(P(u, rand() < 0.5 ? 2 : 3, 0.38));
         }
-      }
-
-      // the last chorus lifts: fill in the off-beats
-      if (b.lift && family !== "ambient") {
-        for (let k = 0; k < beatsPerBar; k++) {
-          const u = Math.round(k * pulse + pulse / 2);
-          if (u < U && !hits.some((h) => h.u === u) && rand() < 0.7) {
-            hits.push(Up(u, 0.5, thin));
-          }
-        }
-      }
-
-      // transition fill: the last bar of a section pushes into the next one
-      if (b.toNext && family !== "ambient") {
-        const build = b.toNext === "chorus";
-        const from = Math.max(0, groups - 2);
-        hits = hits.filter((h) => h.u < from * beat);
-        for (let k = from; k < groups; k++) {
-          hits.push(D(k * beat, build ? 0.8 + 0.08 * (k - from) : 0.72, thin));
-          hits.push(
-            Up(k * beat + Math.round(beat / 2), build ? 0.55 : 0.4, thin),
-          );
-        }
-        if (build) hits.push(Up(U - 1, 0.7, thin)); // the push into the downbeat
       }
     }
 
-    // a chord change always gets a down-stroke of its own
-    if (!b.last) {
-      for (const s of b.starts) {
-        if (!hits.some((h) => h.u === s.u)) hits.push(D(s.u, 0.85));
+    // the last chorus lifts: fill in the off-beats with the top strings
+    if (b.lift && family !== "ambient") {
+      for (let k = 0; k < groups; k++) {
+        const u = offbeat(k);
+        if (u < U && !has(u) && rand() < 0.7) {
+          picks.push(P(u, k % 2 === 0 ? 4 : 3, 0.5));
+        }
       }
     }
-    hits.sort((x, y) => x.u - y.u);
+
+    // transition: the last bar of a section plays a little run into the next
+    if (b.toNext && family !== "ambient") {
+      const build = b.toNext === "chorus";
+      const from = Math.max(0, groups - 2);
+      picks = picks.filter((p) => p.u < from * beat);
+      const spots: number[] = [];
+      for (let k = from; k < groups; k++) {
+        spots.push(k * beat, k * beat + Math.round(beat / 2));
+      }
+      spots.forEach((u, i) => {
+        if (u >= U) return;
+        if (build) {
+          // climbs the strings and gets louder: a build into the chorus
+          const slot = Math.min(4, i + (from === 0 ? 0 : 1)) as Slot;
+          picks.push(P(u, slot, 0.55 + 0.08 * i));
+        } else {
+          // sinks back down quietly into a verse / bridge
+          const slot = Math.max(1, 4 - i) as Slot;
+          picks.push(P(u, slot, 0.42 + 0.03 * i));
+        }
+      });
+    }
+
+    // a chord change always lands on a bass note, so the harmony is clear
+    for (const s of b.starts) {
+      const at = picks.find((p) => p.u === s.u);
+      if (!at) picks.push(P(s.u, 0, 0.8));
+      else if (bassOnChange && at.slot !== 0) {
+        at.slot = 0;
+        at.vel = Math.max(at.vel, 0.8);
+      }
+    }
+    picks.sort((x, y) => x.u - y.u);
 
     const events: StrumEvent[] = [];
-    hits.forEach((h, i) => {
-      const chord = chordAt(b.starts, h.u);
-      const all = chord ? voicing(chord) : null;
-      if (!all) return;
-      const notes =
-        h.part === "low"
-          ? all.slice(0, 2)
-          : h.part === "top"
-            ? all.slice(-3)
-            : all;
-      const next = hits[i + 1]?.u ?? U;
+    picks.forEach((p, i) => {
+      const chord = chordAt(b.starts, p.u);
+      const voice = chord ? voicing(chord) : null;
+      if (!voice) return;
+      const midi = voice[Math.min(p.slot, voice.length - 1)];
+
+      // yield to the singer: an upper string that would sit right on top of the
+      // sung note is left out (a fingerpicker leaves gaps, so it sounds natural)
+      if (p.slot >= 2) {
+        const sung = sungAt(bi * U + p.u);
+        if (sung !== null && Math.abs(midi - sung) <= 2) return;
+      }
+
+      // let the note ring, but not into the next chord mid-bar. Over the bar
+      // line it keeps ringing a little (a long way if the chord carries on), so
+      // the last note of a bar is never chopped off.
+      const change = b.starts.find((s) => s.u > p.u)?.u;
+      const end = change ?? U + (chord && chord === nextChord ? 8 : 4);
+      const room = Math.max(2, end - p.u);
+      const want =
+        p.ring !== undefined
+          ? p.ring * sustain
+          : p.slot <= 1
+            ? room
+            : 10 * sustain;
+
       events.push({
-        u: h.u,
-        d: b.last ? U + 8 : clamp(next - h.u, 2, 8),
-        shift: i === 0 ? 0 : rand() * 0.12,
-        notes,
-        vel: clamp(h.vel * b.gain * (0.94 + rand() * 0.12), 0.1, 1),
-        dir: h.dir,
-        spread: h.spread ?? 1,
+        u: p.u,
+        d: clamp(want, 2, room),
+        shift: i === 0 ? 0 : rand() * 0.1,
+        notes: [midi],
+        vel: clamp(p.vel * b.gain * (0.92 + rand() * 0.16), 0.1, 1),
+        dir: "down",
+        spread: 1,
       });
     });
     return events;
@@ -1192,7 +1348,7 @@ export function arrangeSong(
   const U = unitsPerBar(beatsPerBar);
   const info = buildInfo(sections, U, beatsPerBar);
   const vocal = vocalSpans(melody, info.length, U);
-  const guitar = planGuitar(info, U, beatsPerBar, family);
+  const guitar = planGuitar(info, U, beatsPerBar, family, vocal);
   const flute = planFlute(info, melody, U, family);
   const violin = planViolin(info, vocal, flute, U, family, melody?.key ?? null);
   return { unitsPerBar: U, guitar, flute, violin };
