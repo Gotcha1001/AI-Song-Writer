@@ -49,6 +49,23 @@ export const GENRES = [
   "Lo-fi",
 ] as const;
 
+/**
+ * Pick this in the genre list to let the free-text style prompt decide.
+ * The song is stored with CUSTOM_GENRE until the style brief names a real
+ * genre (the arrangement / melody engines key off the genre text).
+ */
+export const STYLE_AUTO_GENRE = "Match my style prompt";
+export const CUSTOM_GENRE = "Custom";
+
+/** Clickable ideas under the style prompt box. */
+export const STYLE_EXAMPLES = [
+  "Epic, operatic rock like Queen",
+  "Dark industrial like Nine Inch Nails – Closer",
+  "Mystical, hypnotic and ethereal",
+  "Dreamy shoegaze like My Bloody Valentine",
+  "Stripped-back folk storytelling like Nick Drake",
+] as const;
+
 export const KEY_OPTIONS = [
   "C",
   "G",
@@ -99,6 +116,7 @@ export const LIMITS = {
   topicMax: 600,
   moodMax: 60,
   languageMax: 40,
+  styleMax: 300,
   titleMax: 80,
   maxBars: 128,
   maxSegmentsPerBar: 6,

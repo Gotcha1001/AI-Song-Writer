@@ -15,6 +15,10 @@ export interface PromptInput {
   requestedTempo?: number;
   beatsPerBar: 3 | 4 | 6; // 6 = 6/8
   chordStyle: "simple" | "rich";
+  /** The user's own words: "dark industrial like Nine Inch Nails – Closer". */
+  styleReference?: string;
+  /** Distilled musical traits for that style (see stylePrompt.ts). */
+  styleBrief?: string;
 }
 
 export interface ParsedSegment {
@@ -417,7 +421,12 @@ Rules:
 - Use natural punctuation inside the lyrics (commas, periods, question marks, ellipses, dashes) to mark where a singer would breathe or pause. This is the strongest cue for phrasing and rests.
 - Lyric strings are concatenated when read, so keep the natural spaces: put a trailing space when the next word starts in the next segment. If a chord change lands in the middle of a word, end the first part with a hyphen, e.g. "wan-" then "dering ".
 - Use "lyric": "" liberally for instrumental bars (intro, outro, solos, turnarounds, and breathing room between phrases). Empty bars are a feature, not a last resort.
-- Rhyme lightly, use concrete imagery, avoid cliches, and never copy existing songs.
+- Rhyme lightly, use concrete imagery, avoid cliches, and never copy existing songs.${
+    input.styleReference
+      ? `
+- STYLE DIRECTION: the user wants a song in the spirit of "${input.styleReference}". Use the style brief in the request for feel, groove, chord habits, structure, dynamics and lyrical tone. The song must still be completely ORIGINAL: new lyrics, new title, new chord sequence. Never reuse lyrics, titles or distinctive lines from any existing song, and never write the chords of an existing song out note for note. The KEY / chord rules, the time signature, tempo and length requested below always win over the style brief.`
+      : ""
+  }
 - "key" is the tonic as a short string like "G", "F#" or "Em"${requested ? ` and MUST be exactly "${requested.name}"` : ""}. "tempo" is an integer BPM${input.beatsPerBar === 6 ? " counting dotted-quarter beats (two per 6/8 bar, so typically 50 to 100)" : ""}.
 - The title should be creative, not just the topic repeated.`;
 
@@ -430,6 +439,14 @@ Rules:
     `Time signature: ${timeSignatureLabel(input.beatsPerBar)}`,
     `Key: ${input.requestedKey ?? "your choice (whatever suits the mood)"}`,
     `Tempo: ${input.requestedTempo ? `${input.requestedTempo} BPM` : "your choice (whatever suits the mood)"}`,
+    ...(input.styleReference
+      ? [
+          `Style prompt (the user's words): ${input.styleReference}`,
+          ...(input.styleBrief
+            ? [`Style brief (musical traits to capture):\n${input.styleBrief}`]
+            : []),
+        ]
+      : []),
     `Chord style: ${
       rich
         ? "rich: 7ths, 9ths, sus chords, slash chords, a borrowed chord or two (all still inside the key rules above)"

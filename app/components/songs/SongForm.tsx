@@ -25,6 +25,8 @@ import {
   LENGTH_OPTIONS,
   LIMITS,
   MOOD_SUGGESTIONS,
+  STYLE_AUTO_GENRE,
+  STYLE_EXAMPLES,
   TIME_SIGNATURES,
   type BeatsPerBar,
   type ExtraInstrumentKey,
@@ -89,6 +91,7 @@ export function SongForm() {
   const [topic, setTopic] = useState("");
   const [mood, setMood] = useState("Hopeful");
   const [genre, setGenre] = useState<string>("Pop");
+  const [styleReference, setStyleReference] = useState("");
   const [language, setLanguage] = useState("English");
   const [lengthKey, setLengthKey] = useState<LengthKey>("standard");
   const [key, setKey] = useState("auto");
@@ -104,8 +107,12 @@ export function SongForm() {
   const [songId, setSongId] = useState<Id<"songs"> | null>(null);
   const song = useSong(songId ?? undefined);
 
+  const hasStyle = styleReference.trim().length > 0;
   const ready =
-    topic.trim().length >= LIMITS.topicMin && mood.trim().length > 0;
+    topic.trim().length >= LIMITS.topicMin &&
+    mood.trim().length > 0 &&
+    // "Match my style prompt" needs a style prompt to match
+    (genre !== STYLE_AUTO_GENRE || hasStyle);
 
   const submit = async () => {
     if (!ready || submitting) return;
@@ -121,6 +128,7 @@ export function SongForm() {
       beatsPerBar,
       chordStyle,
       extraInstruments: extraInstruments.length ? extraInstruments : undefined,
+      styleReference: hasStyle ? styleReference.trim() : undefined,
     });
     if (id)
       setSongId(id); // modal opens, we stay on /songs/new
@@ -185,6 +193,9 @@ export function SongForm() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value={STYLE_AUTO_GENRE}>
+                ✨ {STYLE_AUTO_GENRE}
+              </SelectItem>
               {GENRES.map((g) => (
                 <SelectItem key={g} value={g}>
                   {g}
@@ -203,6 +214,43 @@ export function SongForm() {
           />
         </Field>
       </div>
+
+      <Field
+        label="Style prompt (optional)"
+        htmlFor="style"
+        hint={`Name an artist or song, or describe a vibe. ${styleReference.length}/${LIMITS.styleMax}`}
+      >
+        <Textarea
+          id="style"
+          value={styleReference}
+          onChange={(e) => setStyleReference(e.target.value)}
+          maxLength={LIMITS.styleMax}
+          rows={2}
+          placeholder="e.g. Dark industrial like Nine Inch Nails – Closer, but mystical…"
+        />
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {STYLE_EXAMPLES.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setStyleReference(s)}
+              className={cn(
+                "rounded-full border px-3 py-1 text-xs transition",
+                styleReference === s
+                  ? "border-fuchsia-400 bg-fuchsia-500/15"
+                  : "border-border hover:border-fuchsia-400/50",
+              )}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+        {hasStyle && genre === STYLE_AUTO_GENRE && (
+          <p className="pt-1 text-xs text-muted-foreground">
+            The genre will be worked out from your style prompt.
+          </p>
+        )}
+      </Field>
 
       <Field label="Length">
         <div className="grid gap-2 sm:grid-cols-3">

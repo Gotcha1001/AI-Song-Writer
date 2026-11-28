@@ -14,6 +14,12 @@ import {
 } from "./lib/melodyPrompt";
 import { callModel, hasAiKey, ModelError, sleep } from "./lib/openrouter";
 import { buildPrompt, parseSongJson } from "./lib/songPrompt";
+import {
+  buildBriefPrompt,
+  formatBrief,
+  parseBrief,
+  styleNoteOf,
+} from "./lib/stylePrompt";
 
 /**
  * Env (set in the Convex dashboard, or `npx convex env set …`):
@@ -43,7 +49,40 @@ export const generateSong = internalAction({
       return;
     }
 
+    // Optional step: turn the style prompt into a brief using the AI's own
+    // knowledge. Reused on "regenerate" (saves an AI call) and never fatal: if
+    // it fails the song is written from the raw prompt.
+    let styleBrief = song.styleBrief;
+    if (song.styleReference && !styleBrief) {
+      try {
+        const p = buildBriefPrompt(song.styleReference);
+        const raw = await callModel({
+          system: p.system,
+          user: p.user,
+          temperature: 0.4,
+          maxTokens: 3000,
+          title: "Song Writer style brief",
+          label: "style",
+          totalTimeoutMs: 90_000,
+        });
+        const brief = parseBrief(raw);
+        styleBrief = formatBrief(brief);
+        await ctx.runMutation(internal.songs.saveStyleBrief, {
+          songId,
+          brief: styleBrief,
+          genre: brief.genre || undefined,
+        });
+      } catch (e) {
+        console.error(
+          "[style] brief failed, using the raw prompt:",
+          e instanceof Error ? e.message : String(e),
+        );
+      }
+    }
+
     const { system, user } = buildPrompt({
+      styleReference: song.styleReference,
+      styleBrief,
       topic: song.topic,
       mood: song.mood,
       genre: song.genre,
@@ -153,6 +192,7 @@ export const composeMelody = internalAction({
           beatsPerBar: song.beatsPerBar,
           mood: song.mood,
           genre: song.genre,
+          styleNote: styleNoteOf(song.styleBrief),
           language: song.language,
           specs,
           wanted,
@@ -263,6 +303,7 @@ export const composeArrangement = internalAction({
           beatsPerBar: song.beatsPerBar,
           mood: song.mood,
           genre: song.genre,
+          styleNote: styleNoteOf(song.styleBrief),
           sections: song.sections,
           extraInstruments: song.extraInstruments,
         });

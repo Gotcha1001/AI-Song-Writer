@@ -395,6 +395,25 @@ export default function SongPage() {
             </span>
           </div>
         )}
+
+        {ready && song.styleReference && (
+          <div className="rounded-lg border border-fuchsia-400/30 bg-fuchsia-500/5 p-3 text-sm">
+            <p>
+              <span className="font-bold">Style prompt:</span>{" "}
+              {song.styleReference}
+            </p>
+            {song.styleBrief && (
+              <details className="pt-1 text-muted-foreground">
+                <summary className="cursor-pointer text-xs">
+                  Style brief
+                </summary>
+                <p className="whitespace-pre-line pt-1 text-xs">
+                  {song.styleBrief}
+                </p>
+              </details>
+            )}
+          </div>
+        )}
       </header>
 
       {song.status === "generating" && (

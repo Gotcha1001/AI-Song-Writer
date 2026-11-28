@@ -552,6 +552,8 @@ export interface MelodyPromptInput {
   beatsPerBar: 3 | 4 | 6;
   mood: string;
   genre: string;
+  /** One-line style note (from the style prompt), if any. */
+  styleNote?: string;
   language: string;
   specs: BarSpec[];
   /** Bars the model must write in this call. */
@@ -700,6 +702,7 @@ ALSO:
     `Song: "${input.title}"`,
     `Key: ${key.name} (${key.minor ? "natural minor" : "major"}) | Tempo: ${input.tempo} BPM${compound ? " (dotted-quarter beats)" : ""} | Time: ${meter} (${U} sixteenths per bar)`,
     `Mood: ${input.mood} | Genre: ${input.genre} | Lyrics language: ${input.language}`,
+    ...(input.styleNote ? [`Style: ${input.styleNote}`] : []),
     `Creative direction for this version: ${input.hints.join(" ")}`,
   ];
 
