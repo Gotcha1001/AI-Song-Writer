@@ -129,6 +129,8 @@ export function buildArrangementPrompt(input: {
   beatsPerBar: number;
   mood: string;
   genre: string;
+  /** One-line style note (from the style prompt), if any. */
+  styleNote?: string;
   sections: SectionLike[];
   extraInstruments?: string[];
 }): { system: string; user: string } {
@@ -193,7 +195,7 @@ Rules:
 - Never invent extra sections.`;
 
   const user = `Song: "${input.title}"
-Key: ${input.key}   Tempo: ${input.tempo}   Meter: ${ts}   Mood: ${input.mood}   Genre: ${input.genre}
+Key: ${input.key}   Tempo: ${input.tempo}   Meter: ${ts}   Mood: ${input.mood}   Genre: ${input.genre}${input.styleNote ? `\nStyle: ${input.styleNote}` : ""}
 Instruments the listener wants: ${extras}
 Sixteenths per bar: ${U}
 

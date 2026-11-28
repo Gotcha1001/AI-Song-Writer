@@ -55,6 +55,11 @@ export default defineSchema({
     /** Extra instruments the user asked to include (violin, shaker, …). */
     extraInstruments: v.optional(extraInstrumentsValidator),
 
+    // Optional free-text style prompt ("dark industrial like NIN – Closer").
+    styleReference: v.optional(v.string()),
+    /** Distilled style brief (musical traits only, no lyrics). */
+    styleBrief: v.optional(v.string()),
+
     // what the AI produced (and the user may have edited)
     title: v.string(),
     key: v.string(),

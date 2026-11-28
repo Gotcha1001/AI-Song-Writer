@@ -18,6 +18,7 @@ import type * as lib_openrouter from "../lib/openrouter.js";
 import type * as lib_songOptions from "../lib/songOptions.js";
 import type * as lib_songPrompt from "../lib/songPrompt.js";
 import type * as lib_songValidators from "../lib/songValidators.js";
+import type * as lib_stylePrompt from "../lib/stylePrompt.js";
 import type * as lib_syllables from "../lib/syllables.js";
 import type * as songs from "../songs.js";
 import type * as user from "../user.js";
@@ -39,6 +40,7 @@ declare const fullApi: ApiFromModules<{
   "lib/songOptions": typeof lib_songOptions;
   "lib/songPrompt": typeof lib_songPrompt;
   "lib/songValidators": typeof lib_songValidators;
+  "lib/stylePrompt": typeof lib_stylePrompt;
   "lib/syllables": typeof lib_syllables;
   songs: typeof songs;
   user: typeof user;

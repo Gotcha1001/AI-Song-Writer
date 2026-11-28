@@ -11,7 +11,13 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { getCurrentUser } from "./lib/auth";
-import { CHORD_RE, LENGTH_OPTIONS, LIMITS } from "./lib/songOptions";
+import {
+  CHORD_RE,
+  CUSTOM_GENRE,
+  LENGTH_OPTIONS,
+  LIMITS,
+  STYLE_AUTO_GENRE,
+} from "./lib/songOptions";
 import {
   arrangementValidator,
   beatsPerBarValidator,
@@ -160,6 +166,8 @@ export const request = mutation({
     beatsPerBar: beatsPerBarValidator,
     chordStyle: chordStyleValidator,
     extraInstruments: v.optional(extraInstrumentsValidator),
+    /** Free-text style prompt, e.g. "dark industrial like Nine Inch Nails". */
+    styleReference: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const user = await userOrThrow(ctx);
@@ -173,7 +181,19 @@ export const request = mutation({
       );
 
     const mood = args.mood.trim().slice(0, LIMITS.moodMax) || "Heartfelt";
-    const genre = args.genre.trim().slice(0, 40) || "Pop";
+    const styleReference =
+      args.styleReference
+        ?.replace(/\s+/g, " ")
+        .trim()
+        .slice(0, LIMITS.styleMax) || undefined;
+    let genre = args.genre.trim().slice(0, 40) || "Pop";
+    if (genre === STYLE_AUTO_GENRE) {
+      if (!styleReference)
+        throw new ConvexError(
+          "Describe the style you want, or pick a genre from the list.",
+        );
+      genre = CUSTOM_GENRE; // replaced by the style brief's genre tag
+    }
     const language =
       args.language.trim().slice(0, LIMITS.languageMax) || "English";
     const targetBars = LENGTH_OPTIONS.find(
@@ -211,6 +231,7 @@ export const request = mutation({
       beatsPerBar: args.beatsPerBar,
       chordStyle: args.chordStyle,
       extraInstruments: extraInstruments.length ? extraInstruments : undefined,
+      styleReference,
       title: "Writing your song…",
       key: key ?? "C",
       tempo: tempo ?? 90,
@@ -358,6 +379,24 @@ export const remove = mutation({
 export const getForGeneration = internalQuery({
   args: { songId: v.id("songs") },
   handler: async (ctx, { songId }) => await ctx.db.get(songId),
+});
+
+/** Stores the style brief before the song is written. */
+export const saveStyleBrief = internalMutation({
+  args: {
+    songId: v.id("songs"),
+    brief: v.string(),
+    genre: v.optional(v.string()),
+  },
+  handler: async (ctx, { songId, brief, genre }) => {
+    const song = await ctx.db.get(songId);
+    if (!song) return;
+    await ctx.db.patch(songId, {
+      styleBrief: brief,
+      // only a "Custom" song takes its genre from the brief
+      ...(genre && song.genre === CUSTOM_GENRE ? { genre } : {}),
+    });
+  },
 });
 
 export const saveGenerated = internalMutation({
