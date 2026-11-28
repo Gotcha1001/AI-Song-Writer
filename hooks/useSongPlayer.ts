@@ -38,12 +38,41 @@ import {
   type NoteEvent,
   type StrumEvent,
 } from "@/lib/arrangement";
+import { createAtmosphere, type Atmosphere } from "@/lib/atmosphere";
+import {
+  getArrangementFamily,
+  type ArrangementFamily,
+} from "@/lib/genreArrangement";
 import { bassRoot, stringsPowerChord, voiceChord } from "@/lib/music";
 import { compHitsAt, pianoCompFor } from "@/lib/pianoComp";
 import type { SongBar, SongSection } from "@/lib/songTypes";
 
 /** Melody instrument: "flute" (default, soft), "warm", "bell", or "voice" (original). */
 const MELODY_SOUND: MelodySound = "flute";
+
+/**
+ * How loud the atmosphere (the mystical pad under the song) is in each kind of
+ * section: fullest when the band is small (intro, bridge, outro), lower under a
+ * full chorus. Multiplied by the genre factor below.
+ */
+const ATMOSPHERE_SECTION: Record<DrumSectionKind, number> = {
+  intro: 1.15,
+  verse: 0.8,
+  pre: 0.85,
+  chorus: 0.65,
+  bridge: 1.1,
+  outro: 1.2,
+  other: 0.85,
+};
+const ATMOSPHERE_GENRE: Record<ArrangementFamily, number> = {
+  ambient: 1.3,
+  acoustic: 0.95,
+  pop: 1,
+  jazz: 0.8,
+  latin: 0.8,
+  dance: 0.75,
+  rock: 0.65,
+};
 
 export interface FlatBar {
   sectionIndex: number;
@@ -539,6 +568,8 @@ export function useSongPlayer({
   const [drumsOn, setDrumsOn] = useState(false);
   const [bassOn, setBassOn] = useState(true);
   const [stringsOn, setStringsOn] = useState(true);
+  // The mystical ambient pad that runs underneath the whole song (lib/atmosphere.ts).
+  const [atmosphereOn, setAtmosphereOn] = useState(true);
   const [violinOn, setViolinOn] = useState(extraInstruments.includes("violin"));
   const [guitarOn, setGuitarOn] = useState(
     extraInstruments.includes("electricGuitar"),
@@ -565,6 +596,7 @@ export function useSongPlayer({
 
   const audioRef = useRef<AudioContext | null>(null);
   const sessionRef = useRef<Session | null>(null);
+  const atmosphereRef = useRef<Atmosphere | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Bumped by stop() and by every Play, so a Play that was waiting for samples can be cancelled.
   const playToken = useRef(0);
@@ -578,6 +610,7 @@ export function useSongPlayer({
     drumsOn,
     bassOn,
     stringsOn,
+    atmosphereOn,
     // the band is silent while the melody is still being composed
     violinOn: violinOn && !bandLocked,
     guitarOn: guitarOn && !bandLocked,
@@ -658,6 +691,8 @@ export function useSongPlayer({
     playToken.current++;
     setSamplesLoading(false);
     clearTimer();
+    atmosphereRef.current?.stop(0.12);
+    atmosphereRef.current = null;
     sessionRef.current?.stop(0.12);
     sessionRef.current = null;
     if (typeof window !== "undefined" && "speechSynthesis" in window)
@@ -690,6 +725,7 @@ export function useSongPlayer({
   const startNow = useCallback(
     (startBar = 0) => {
       clearTimer();
+      atmosphereRef.current?.stop(0.08);
       sessionRef.current?.stop(0.08);
 
       // Never resume a closed context (Strict Mode / HMR / prior cleanup).
@@ -702,6 +738,10 @@ export function useSongPlayer({
 
       const session = createSession(ctx, roomForGenre(live.current.genre));
       sessionRef.current = session;
+      // the ambient bed under the song: one continuous pad per play
+      const atmosphere = createAtmosphere(session);
+      atmosphereRef.current = atmosphere;
+      let atmosphereLevel = -1; // last level sent to it (-1 = none yet)
 
       // Route the sampled instruments into this session. Play only gets here
       // once the samples are loaded (see playFrom), because there is no synth fallback.
@@ -764,6 +804,39 @@ export function useSongPlayer({
             level: dyn,
           };
           drums(session, when, beat, L.beatsPerBar, beatSec, dc);
+        }
+
+        /* ---- atmosphere: a mystical pad under everything, following the chords ---- */
+        {
+          const segs = item.bar.segments;
+          const starts = segs.map((_, i) =>
+            Math.floor((i * L.beatsPerBar) / segs.length),
+          );
+          let active = -1;
+          for (let i = 0; i < segs.length; i++) {
+            if (starts[i] <= beat && segs[i].chord) active = i;
+          }
+          const chord = active >= 0 ? segs[active].chord : null;
+          // the pad glides into each new chord (or picks it up if play began mid-chord)
+          if (chord && (starts[active] === beat || !atmosphere.hasChord())) {
+            atmosphere.setChord(
+              chord,
+              when,
+              Math.min(2.5, Math.max(0.8, beatSec * 2)),
+            );
+          }
+          // its level follows the song: more when the band is small, less in a chorus
+          const kind = L.drumPlan[bar]?.kind ?? "other";
+          const target = L.atmosphereOn
+            ? ATMOSPHERE_SECTION[kind] *
+              ATMOSPHERE_GENRE[getArrangementFamily(L.genre)] *
+              (singing ? 0.85 : 1)
+            : 0;
+          if (Math.abs(target - atmosphereLevel) > 0.01) {
+            // the very first level is a slow bloom, later ones are gentle swells
+            atmosphere.setLevel(target, when, atmosphereLevel < 0 ? 3.5 : 1.8);
+            atmosphereLevel = target;
+          }
         }
 
         /* ---- bass (root only) and strings (1-5-1 power chord) ---- */
@@ -1069,7 +1142,11 @@ export function useSongPlayer({
         }
         if (endTime !== null && now >= endTime && queue.length === 0) {
           clearTimer();
-          session.stop(2.5); // let the last chord ring out
+          // let the last chord ring out (and the atmosphere drift away after it)
+          const tail = live.current.atmosphereOn ? 4 : 2.5;
+          atmosphere.stop(tail);
+          atmosphereRef.current = null;
+          session.stop(tail);
           sessionRef.current = null;
           setPlaying(false);
           setCurrentIndex(null);
@@ -1172,6 +1249,8 @@ export function useSongPlayer({
     setDrumsOn,
     setBassOn,
     setStringsOn,
+    atmosphereOn,
+    setAtmosphereOn,
     violinOn,
     setViolinOn,
     guitarOn,

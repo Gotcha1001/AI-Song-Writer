@@ -215,6 +215,12 @@ export function SongControls(p: SongControlsProps) {
           onChange={player.setStringsOn}
         />
         <Toggle
+          id="snd-atmosphere"
+          label="Atmosphere (mystical pad)"
+          checked={player.atmosphereOn}
+          onChange={player.setAtmosphereOn}
+        />
+        <Toggle
           id="snd-automix"
           label="Auto-mix (band builds)"
           checked={player.autoMix}
