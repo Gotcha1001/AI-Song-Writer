@@ -14,6 +14,7 @@ import {
   Settings,
   Star,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -45,6 +46,7 @@ import { useSongActions, useSongList } from "@/hooks/useSongs";
 const NAV_ITEMS = [
   { href: "/", label: "Home", icon: Home },
   { href: "/songs/new", label: "New song", icon: PlusCircle },
+  { href: "/songs/new-heavy", label: "Heavy & electronic", icon: Zap },
   { href: "/songs", label: "My songs", icon: ListMusic },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;

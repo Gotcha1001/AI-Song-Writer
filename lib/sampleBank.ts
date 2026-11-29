@@ -17,6 +17,12 @@
 //      velocity variation, so nothing sits on a perfectly rigid grid.
 //   5. Caches the samples in the browser (Cache API) so the second visit loads
 //      almost instantly.
+//   6. GENRE SOUND. Industrial, metal, trance and dubstep songs get their own
+//      drum kit, built from the "Drum Abuse" sample pack that smplr ships
+//      (distorted / slammed TR-909, LinnDrum, DDD-1, 808 sub kicks ...), and
+//      their own bass, pad and guitar samples (synth bass, pick bass, synth
+//      strings, distortion guitar ...). They load on demand, only for songs
+//      in those genres (see lib/genreSound.ts and DRUM_STYLES below).
 //
 // Rules:
 //   - There is NO synth fallback. A sample*() call returns false when that
@@ -27,6 +33,8 @@
 //     disconnect an instrument's internal output.
 //   - On each Play we only reconnect our bus -> session.input (master chain)
 //     and our reverb send -> session.wet.
+
+import type { GenreStyle } from "@/lib/genreArrangement";
 
 export type SampleKind =
   | "piano"
@@ -40,7 +48,27 @@ export type SampleKind =
   | "electric"
   | "bell"
   | "voiceAah"
-  | "voiceOoh";
+  | "voiceOoh"
+  // genre sounds, loaded when a song of that genre is played (lib/genreSound.ts):
+  | "bassSynth"
+  | "bassPick"
+  | "bassSub"
+  | "synthStrings"
+  | "padSweep"
+  | "padHalo"
+  | "gtrDist"
+  | "gtrMuted";
+
+/** Which drum kit plays: the standard one, or the kit of a heavy / electronic genre. */
+export type DrumStyle = "default" | GenreStyle;
+
+/** What a song needs loaded before it can play without gaps. */
+export interface SampleNeeds {
+  /** The genre's drum kit. */
+  drums?: DrumStyle;
+  /** Extra instruments (genre bass, pads, guitars). */
+  kinds?: SampleKind[];
+}
 
 export type DrumPiece =
   | "kick"
@@ -58,7 +86,21 @@ export type DrumPiece =
   | "congaLow"
   | "clave";
 
-type StripId = SampleKind | "drums";
+type StripId =
+  | SampleKind
+  | "drums"
+  | "drumsIndustrial"
+  | "drumsMetal"
+  | "drumsTrance"
+  | "drumsDubstep";
+
+const DRUM_STRIP: Record<DrumStyle, StripId> = {
+  default: "drums",
+  industrial: "drumsIndustrial",
+  metal: "drumsMetal",
+  trance: "drumsTrance",
+  dubstep: "drumsDubstep",
+};
 
 interface SmplrInstrument {
   start: (opts: {
@@ -72,6 +114,9 @@ interface SmplrInstrument {
   load?: Promise<unknown>;
   ready?: Promise<unknown>;
   getSampleNames?: () => string[];
+  /** DrumAbuse: the instrument groups of the set ("Kick", "Snare", "Hi-Hat Closed" ...). */
+  getGroupNames?: () => string[];
+  getSampleNamesForGroup?: (group: string) => string[];
 }
 
 /* -------------------------------- settings --------------------------------- */
@@ -85,6 +130,14 @@ const HUMANIZE = true;
  * (it is cached after the first visit). If a kit fails, FluidR3_GM is tried.
  */
 const KIT: Record<Exclude<SampleKind, "piano">, string> = {
+  bassSynth: "FluidR3_GM",
+  bassPick: "MusyngKite",
+  bassSub: "FluidR3_GM",
+  synthStrings: "FluidR3_GM",
+  padSweep: "FluidR3_GM",
+  padHalo: "FluidR3_GM",
+  gtrDist: "MusyngKite",
+  gtrMuted: "MusyngKite",
   bass: "FluidR3_GM",
   strings: "MusyngKite",
   violin: "MusyngKite",
@@ -98,6 +151,14 @@ const KIT: Record<Exclude<SampleKind, "piano">, string> = {
 };
 
 const SOUNDFONT_NAME: Record<Exclude<SampleKind, "piano">, string> = {
+  bassSynth: "synth_bass_2",
+  bassPick: "electric_bass_pick",
+  bassSub: "synth_bass_1",
+  synthStrings: "synth_strings_1",
+  padSweep: "pad_8_sweep",
+  padHalo: "pad_7_halo",
+  gtrDist: "distortion_guitar",
+  gtrMuted: "electric_guitar_muted",
   bass: "acoustic_bass",
   strings: "string_ensemble_1",
   violin: "violin",
@@ -116,6 +177,95 @@ const SOUNDFONT_NAME: Record<Exclude<SampleKind, "piano">, string> = {
  * clave ...) is taken from the other kits.
  */
 const DRUM_KITS = ["LM-2", "Roland CR-8000", "Casio-RZ1", "TR-808"];
+
+/**
+ * One slice of the "Drum Abuse" sample pack (smplr `DrumAbuse`): a machine and
+ * one of its sample sets. `only` limits which drum pieces this slice supplies.
+ * A piece is taken from the FIRST source (top to bottom) that has it, so the
+ * order is "most characteristic first". Set names come straight from the pack:
+ * "Glitch & Distort" is the machine run through heavy distortion, "Slammed" is
+ * the same sounds hard-compressed, "Dry" is the plain machine.
+ */
+interface KitSource {
+  machine: string;
+  set: string;
+  only?: DrumPiece[];
+}
+
+/**
+ * THE place to tune the genre kits. Swap a machine or a set here and nothing
+ * else changes.
+ *   industrial  distorted TR-909 body (kick, snare, toms, clap, crash) with
+ *               hard-compressed LinnDrum 9000 hats: gritty, mechanical.
+ *   metal       Korg DDD-1 slammed: a punchy digital "acoustic" kit with big
+ *               toms, plus LinnDrum 9000 cymbals.
+ *   trance      clean TR-909 factory kit, the classic trance kick / clap /
+ *               off-beat open hat.
+ *   dubstep     808 sub kicks, a distorted 909 snare and clap, 808 hats.
+ */
+const DRUM_STYLES: Record<GenreStyle, KitSource[]> = {
+  industrial: [
+    {
+      machine: "roland-tr-909",
+      set: "7/Glitch & Distort",
+      only: ["kick", "snare", "clap", "tomHigh", "tomLow", "crash", "rim"],
+    },
+    { machine: "linn-9000", set: "2/Slammed" },
+    { machine: "oberheim-dmx", set: "2/Slammed" },
+  ],
+  metal: [
+    { machine: "korg-ddd-1", set: "2/Slammed" },
+    { machine: "linn-9000", set: "2/Slammed", only: ["crash", "openHat"] },
+    { machine: "roland-tr-909", set: "7/Slammed" },
+  ],
+  trance: [
+    { machine: "roland-tr-909", set: "10/Claps", only: ["clap"] },
+    { machine: "roland-tr-909", set: "10/Hi Hats", only: ["hat", "openHat"] },
+    { machine: "roland-tr-909", set: "1" },
+  ],
+  dubstep: [
+    { machine: "roland-tr-808", set: "14/Kicks", only: ["kick"] },
+    {
+      machine: "roland-tr-909",
+      set: "7/Glitch & Distort",
+      only: ["snare", "clap", "rim", "crash"],
+    },
+    { machine: "roland-tr-808", set: "14/Hi Hats", only: ["hat", "openHat"] },
+    { machine: "roland-tr-808", set: "14/Toms", only: ["tomHigh", "tomLow"] },
+    { machine: "roland-tr-808", set: "1" },
+  ],
+};
+
+/**
+ * A set holds many versions of the same piece (Kick 01 ... Kick 17, different
+ * tunings and decays). Cycling through all of them would sound like a different
+ * kit on every hit, so only the first few of each piece are used.
+ */
+const MAX_VARIANTS: Record<DrumPiece, number> = {
+  kick: 2,
+  snare: 2,
+  hat: 3,
+  openHat: 2,
+  rim: 2,
+  clap: 2,
+  tomHigh: 3,
+  tomLow: 3,
+  crash: 2,
+  shaker: 3,
+  tambourine: 2,
+  congaHigh: 2,
+  congaLow: 2,
+  clave: 2,
+};
+
+/** Pieces that are played on the standard kit (real shaker, tambourine, congas, clave) even in a genre kit. */
+const PERCUSSION_PIECES: DrumPiece[] = [
+  "shaker",
+  "tambourine",
+  "congaHigh",
+  "congaLow",
+  "clave",
+];
 
 const CACHE_NAME = "song-writer-samples-v1";
 const LOAD_TIMEOUT_MS = 40_000;
@@ -145,6 +295,128 @@ interface StripCfg {
 }
 
 const STRIPS: Record<StripId, StripCfg> = {
+  // genre drum kits: each gets its own strip so it can be mixed for its genre
+  drumsIndustrial: {
+    gain: 1.4,
+    velCurve: 0.6,
+    pan: 0,
+    hpf: 30,
+    lpf: 9500,
+    send: 0.14,
+    jitterMs: 2,
+    velJitter: 0.06,
+  },
+  drumsMetal: {
+    gain: 1.45,
+    velCurve: 0.6,
+    pan: 0,
+    hpf: 30,
+    lpf: 0,
+    send: 0.06,
+    jitterMs: 2,
+    velJitter: 0.06,
+  },
+  drumsTrance: {
+    gain: 1.35,
+    velCurve: 0.6,
+    pan: 0,
+    hpf: 28,
+    lpf: 0,
+    send: 0.08,
+    jitterMs: 0,
+    velJitter: 0.03,
+  },
+  drumsDubstep: {
+    gain: 1.5,
+    velCurve: 0.6,
+    pan: 0,
+    hpf: 22,
+    lpf: 0,
+    send: 0.1,
+    jitterMs: 0,
+    velJitter: 0.03,
+  },
+  // genre instruments
+  bassSynth: {
+    gain: 1.5,
+    velCurve: 0.5,
+    pan: 0,
+    hpf: 30,
+    lpf: 3800,
+    send: 0,
+    jitterMs: 2,
+    velJitter: 0.03,
+  },
+  bassPick: {
+    gain: 1.7,
+    velCurve: 0.5,
+    pan: 0,
+    hpf: 34,
+    lpf: 5200,
+    send: 0,
+    jitterMs: 2,
+    velJitter: 0.04,
+  },
+  bassSub: {
+    gain: 1.9,
+    velCurve: 0.5,
+    pan: 0,
+    hpf: 24,
+    lpf: 2200,
+    send: 0,
+    jitterMs: 0,
+    velJitter: 0.02,
+  },
+  synthStrings: {
+    gain: 0.7,
+    velCurve: 0.75,
+    pan: -0.15,
+    hpf: 160,
+    lpf: 5200,
+    send: 0.3,
+    jitterMs: 6,
+    velJitter: 0.03,
+  },
+  padSweep: {
+    gain: 0.65,
+    velCurve: 0.75,
+    pan: 0.1,
+    hpf: 180,
+    lpf: 9000,
+    send: 0.35,
+    jitterMs: 4,
+    velJitter: 0.03,
+  },
+  padHalo: {
+    gain: 0.6,
+    velCurve: 0.75,
+    pan: 0.1,
+    hpf: 180,
+    lpf: 4800,
+    send: 0.35,
+    jitterMs: 4,
+    velJitter: 0.03,
+  },
+  gtrDist: {
+    gain: 1.1,
+    velCurve: 0.5,
+    pan: -0.3,
+    hpf: 90,
+    lpf: 6500,
+    send: 0.08,
+    jitterMs: 3,
+    velJitter: 0.04,
+  },
+  gtrMuted: {
+    gain: 1.5,
+    velCurve: 0.5,
+    pan: 0.3,
+    hpf: 90,
+    lpf: 7000,
+    send: 0.06,
+    jitterMs: 3,
+    velJitter: 0.04,
+  },
   // piano: SplendidGrandPiano has real velocity layers, so its velocity is used as is
   piano: {
     gain: 0.95,
@@ -278,7 +550,7 @@ interface DrumSample {
 }
 
 interface DrumKit {
-  /** The main kit's name (kick + snare + hat come from it). */
+  /** The main kit's name (kick + snare + hat come from it), or the genre. */
   name: string;
   pieces: Record<DrumPiece, DrumSample[]>;
   rr: Record<DrumPiece, number>;
@@ -303,6 +575,8 @@ interface Bank {
   strips: Partial<Record<StripId, Strip>>;
   inst: Partial<Record<SampleKind, SmplrInstrument>>;
   drums: DrumKit | null;
+  /** Genre drum kits, loaded on demand. */
+  styleDrums: Partial<Record<GenreStyle, DrumKit>>;
   status: Record<string, "loaded" | "failed" | "pending">;
 }
 
@@ -323,6 +597,7 @@ function getBank(ctx: AudioContext): Bank {
       strips: {},
       inst: {},
       drums: null,
+      styleDrums: {},
       status: {},
     };
     banks.set(ctx, b);
@@ -656,6 +931,112 @@ async function loadDrumKits(
   return { name: main.name, pieces, rr };
 }
 
+/* -------------------------- genre drum kits (Drum Abuse) ------------------------- */
+
+const isLowTom = (name: string) =>
+  /\b(lo|low|floor)\b|lo tom|low tom|tom low|tom lo|tom_lo|lotom/i.test(name);
+
+/** Sorts one Drum Abuse set into drum pieces using the pack's own instrument labels. */
+function classifyGroups(
+  inst: SmplrInstrument,
+): Record<DrumPiece, DrumSample[]> {
+  const groups = inst.getGroupNames?.() ?? [];
+  if (!groups.length) return classifyDrums(inst, inst.getSampleNames?.() ?? []);
+  const out = emptyPieces();
+  const rides: DrumSample[] = [];
+  for (const group of groups) {
+    const g = group.toLowerCase();
+    for (const name of inst.getSampleNamesForGroup?.(group) ?? []) {
+      const sample: DrumSample = { inst, name };
+      if (/hi-?hat/.test(g) && /open/.test(g)) out.openHat.push(sample);
+      else if (/hi-?hat/.test(g)) out.hat.push(sample);
+      else if (/kick/.test(g)) out.kick.push(sample);
+      else if (/snare/.test(g)) out.snare.push(sample);
+      else if (/clap/.test(g)) out.clap.push(sample);
+      else if (/rim/.test(g)) out.rim.push(sample);
+      else if (/shaker|cabasa/.test(g)) out.shaker.push(sample);
+      else if (/tamb/.test(g)) out.tambourine.push(sample);
+      else if (/clave|wood/.test(g)) out.clave.push(sample);
+      else if (/conga|bongo|timbale/.test(g)) {
+        (isLowTom(name) ? out.congaLow : out.congaHigh).push(sample);
+      } else if (/crash|cymbal/.test(g)) out.crash.push(sample);
+      else if (/ride/.test(g)) rides.push(sample);
+      else if (/tom/.test(g)) {
+        (isLowTom(name) ? out.tomLow : out.tomHigh).push(sample);
+      }
+    }
+  }
+  if (!out.crash.length) out.crash.push(...rides);
+  return out;
+}
+
+/**
+ * Builds the drum kit of a genre from the Drum Abuse pack: every source is
+ * loaded in parallel, then each piece comes from the first source that has it.
+ */
+async function loadStyleKit(
+  smplr: Record<string, unknown>,
+  ctx: AudioContext,
+  strip: Strip,
+  style: GenreStyle,
+  storage: unknown,
+): Promise<DrumKit | null> {
+  if (typeof smplr.DrumAbuse !== "function") {
+    console.warn("[sampleBank] this smplr has no DrumAbuse: update smplr");
+    return null;
+  }
+  const sources = DRUM_STYLES[style];
+  const loaded = await Promise.all(
+    sources.map(async (src) => {
+      for (const st of storage ? [storage, undefined] : [undefined]) {
+        try {
+          const inst = makeInstrument(smplr.DrumAbuse, ctx, strip.input, {
+            source: { kind: "machine", machine: src.machine, set: src.set },
+            ...(st ? { storage: st } : {}),
+          });
+          await withTimeout(
+            waitLoaded(inst),
+            LOAD_TIMEOUT_MS,
+            `${style} drums ${src.machine} ${src.set}`,
+          );
+          return { src, pieces: classifyGroups(inst) };
+        } catch (e) {
+          console.warn(
+            `[sampleBank] ${style} drums: "${src.machine}" "${src.set}" failed${st ? " (cached)" : ""}`,
+            e,
+          );
+        }
+      }
+      return null;
+    }),
+  );
+
+  const pieces = emptyPieces();
+  const rr = {} as Record<DrumPiece, number>;
+  (Object.keys(pieces) as DrumPiece[]).forEach((piece) => {
+    rr[piece] = 0;
+    for (const item of loaded) {
+      if (!item) continue;
+      if (item.src.only && !item.src.only.includes(piece)) continue;
+      const list = item.pieces[piece];
+      if (list.length) {
+        pieces[piece] = list.slice(0, MAX_VARIANTS[piece]);
+        break;
+      }
+    }
+  });
+
+  if (!pieces.kick.length || !pieces.snare.length) {
+    console.warn(`[sampleBank] ${style} drum kit has no kick + snare`, pieces);
+    return null;
+  }
+  console.info(
+    `[sampleBank] ${style} drums ready`,
+    Object.fromEntries(Object.entries(pieces).map(([k, v]) => [k, v.length])),
+  );
+  return { name: style, pieces, rr };
+}
+
 /* ------------------------------ instrument load ----------------------------- */
 
 async function loadKind(
@@ -732,7 +1113,11 @@ function recomputeFlags(bank: Bank): void {
   bank.failed = !loadedAny && bank.lastAttempt > 0;
 }
 
-function startLoad(ctx: AudioContext, bank: Bank): Promise<boolean> {
+function startLoad(
+  ctx: AudioContext,
+  bank: Bank,
+  needs: SampleNeeds = {},
+): Promise<boolean> {
   bank.lastAttempt = Date.now();
   return (async () => {
     try {
@@ -770,6 +1155,42 @@ function startLoad(ctx: AudioContext, bank: Bank): Promise<boolean> {
               bank.status.drums = "loaded";
             } else {
               bank.status.drums = "failed";
+            }
+          }),
+        );
+      }
+
+      // genre instruments (synth bass, pads, distortion guitar ...)
+      for (const kind of needs.kinds ?? []) {
+        if (bank.inst[kind]) continue;
+        bank.status[kind] = "pending";
+        const strip = ensureStrip(ctx, bank, kind);
+        jobs.push(
+          loadKind(smplr, ctx, strip, kind, storage).then((inst) => {
+            if (inst) {
+              bank.inst[kind] = inst;
+              bank.status[kind] = "loaded";
+            } else {
+              bank.status[kind] = "failed";
+            }
+          }),
+        );
+      }
+
+      // the genre's drum kit
+      const style =
+        needs.drums && needs.drums !== "default" ? needs.drums : null;
+      if (style && !bank.styleDrums[style]) {
+        const key = `drums:${style}`;
+        bank.status[key] = "pending";
+        const strip = ensureStrip(ctx, bank, DRUM_STRIP[style]);
+        jobs.push(
+          loadStyleKit(smplr, ctx, strip, style, storage).then((kit) => {
+            if (kit) {
+              bank.styleDrums[style] = kit;
+              bank.status[key] = "loaded";
+            } else {
+              bank.status[key] = "failed";
             }
           }),
         );
@@ -834,23 +1255,37 @@ function exposeDebug(ctx: AudioContext): void {
   };
 }
 
+/** True when everything a song asked for (genre kit, genre instruments) is loaded. */
+function needsMet(bank: Bank, needs: SampleNeeds): boolean {
+  if (needs.drums && needs.drums !== "default" && !bank.styleDrums[needs.drums])
+    return false;
+  return (needs.kinds ?? []).every((k) => !!bank.inst[k]);
+}
+
 /**
  * Load samples and route them toward `dest` (session.input).
  * Safe to call every Play: it reconnects the buses, and (re)loads only the
- * instruments that are still missing. Resolves true when at least one
- * sampled instrument is usable.
+ * instruments that are still missing. `needs` adds the genre kit and the genre
+ * instruments of the song. Resolves true when at least one sampled instrument
+ * is usable.
  */
 export function ensureSamples(
   ctx: AudioContext,
   dest: AudioNode,
+  needs: SampleNeeds = {},
 ): Promise<boolean> {
   const bank = getBank(ctx);
   ensureBuses(ctx, bank);
   lastDest.set(ctx, dest);
   reconnectOutputs(bank, dest);
 
-  if (bank.loading) return bank.loading;
-  if (bank.ready) return Promise.resolve(true);
+  // A load is running: when it does not cover what this song needs, ask again afterwards.
+  if (bank.loading) {
+    return bank.loading.then((ok) =>
+      needsMet(bank, needs) ? ok : ensureSamples(ctx, dest, needs),
+    );
+  }
+  if (bank.ready && needsMet(bank, needs)) return Promise.resolve(true);
 
   // Something is still missing. First attempt starts now; later attempts wait a bit
   // so a flaky network is not hammered on every Play.
@@ -859,13 +1294,17 @@ export function ensureSamples(
     return Promise.resolve(anyLoaded);
   }
 
-  bank.loading = startLoad(ctx, bank);
+  bank.loading = startLoad(ctx, bank, needs);
   return bank.loading;
 }
 
-/** True when every sampled instrument and the drum kit are loaded. */
-export function samplesReady(ctx: AudioContext): boolean {
-  return getBank(ctx).ready;
+/** True when every sampled instrument and the drum kit are loaded (and what `needs` adds). */
+export function samplesReady(
+  ctx: AudioContext,
+  needs: SampleNeeds = {},
+): boolean {
+  const bank = getBank(ctx);
+  return bank.ready && needsMet(bank, needs);
 }
 
 /**
@@ -876,9 +1315,10 @@ export function waitForSamples(
   ctx: AudioContext,
   dest: AudioNode,
   timeoutMs = 45_000,
+  needs: SampleNeeds = {},
 ): Promise<boolean> {
   return Promise.race([
-    ensureSamples(ctx, dest),
+    ensureSamples(ctx, dest, needs),
     new Promise<boolean>((resolve) =>
       setTimeout(() => resolve(false), timeoutMs),
     ),
@@ -890,13 +1330,19 @@ export function sampleStatus(ctx: AudioContext): {
   loaded: string[];
   missing: string[];
   drumKit: string | null;
+  genreKits: string[];
 } {
   const bank = getBank(ctx);
   const loaded: string[] = [];
   const missing: string[] = [];
   for (const k of ALL_KINDS) (bank.inst[k] ? loaded : missing).push(k);
   (bank.drums ? loaded : missing).push("drums");
-  return { loaded, missing, drumKit: bank.drums?.name ?? null };
+  return {
+    loaded,
+    missing,
+    drumKit: bank.drums?.name ?? null,
+    genreKits: Object.keys(bank.styleDrums),
+  };
 }
 
 export function hasSampledDrums(ctx: AudioContext): boolean {
@@ -942,11 +1388,16 @@ function play(
   when: number,
   duration: number,
   velocity: number,
+  fallback?: SampleKind,
 ): boolean {
   const bank = getBank(ctx);
   const inst = bank.inst[kind];
   if (!inst) {
-    if (LAZY_KINDS.includes(kind)) loadLazy(ctx, bank, kind);
+    // a genre instrument that is not there yet: start loading it, and play the
+    // standard instrument meanwhile instead of leaving a hole in the band
+    if (LAZY_KINDS.includes(kind) || fallback) loadLazy(ctx, bank, kind);
+    if (fallback && fallback !== kind)
+      return play(ctx, fallback, midi, when, duration, velocity);
     return false;
   }
   const h = humanize(ctx, STRIPS[kind], when, velocity);
@@ -985,8 +1436,9 @@ export function sampleBass(
   when: number,
   duration: number,
   velocity: number,
+  kind: SampleKind = "bass",
 ): boolean {
-  return play(ctx, "bass", midi, when, duration, velocity);
+  return play(ctx, kind, midi, when, duration, velocity, "bass");
 }
 
 export function sampleStrings(
@@ -995,8 +1447,9 @@ export function sampleStrings(
   when: number,
   duration: number,
   velocity: number,
+  kind: SampleKind = "strings",
 ): boolean {
-  return play(ctx, "strings", midi, when, duration, velocity * 0.9);
+  return play(ctx, kind, midi, when, duration, velocity * 0.9, "strings");
 }
 
 export function sampleViolin(
@@ -1025,8 +1478,9 @@ export function sampleGuitar(
   when: number,
   duration: number,
   velocity: number,
+  kind: SampleKind = "guitar",
 ): boolean {
-  return play(ctx, "guitar", midi, when, duration, velocity);
+  return play(ctx, kind, midi, when, duration, velocity, "guitar");
 }
 
 export function sampleWarm(
@@ -1104,47 +1558,72 @@ const DRUM_FALLBACK: Partial<Record<DrumPiece, Array<[DrumPiece, number]>>> = {
   ],
 };
 
+/** Finds the sample list to play for a piece in one kit (own piece first, then its fallbacks). */
+function resolvePiece(
+  kit: DrumKit,
+  piece: DrumPiece,
+): { use: DrumPiece; level: number } | null {
+  if (kit.pieces[piece].length) return { use: piece, level: 1 };
+  for (const [alt, lv] of DRUM_FALLBACK[piece] ?? []) {
+    if (kit.pieces[alt].length) return { use: alt, level: lv };
+  }
+  return null;
+}
+
 /**
  * Plays one sampled drum hit. Returns false when no kit is loaded or the kit
  * has no sample for the piece (that hit is then silent).
  * Variations of the same piece are used round-robin, so repeated hits do not
  * sound like a machine gun.
+ *
+ * `style` picks the genre kit (industrial, metal, trance, dubstep) when it is
+ * loaded; the standard kit stands in while it is not, and for the hand
+ * percussion (shaker, tambourine, congas, clave) that the genre kits lack.
  */
 export function sampleDrum(
   ctx: AudioContext,
   piece: DrumPiece,
   when: number,
   velocity: number,
+  style: DrumStyle = "default",
 ): boolean {
   const bank = getBank(ctx);
-  const kit = bank.drums;
-  if (!kit) return false;
+  const styled = style !== "default" ? (bank.styleDrums[style] ?? null) : null;
+  const standard = bank.drums;
+  if (!styled && !standard) return false;
 
-  let use: DrumPiece | null = null;
-  let level = 1;
-  if (kit.pieces[piece].length) use = piece;
-  else {
-    for (const [alt, lv] of DRUM_FALLBACK[piece] ?? []) {
-      if (kit.pieces[alt].length) {
-        use = alt;
-        level = lv;
-        break;
-      }
+  // hand percussion comes from the standard kit's real shaker / tambourine / congas
+  const order: DrumKit[] =
+    styled && PERCUSSION_PIECES.includes(piece) && standard
+      ? [standard, styled]
+      : [styled, standard].filter((k): k is DrumKit => !!k);
+
+  let kit: DrumKit | null = null;
+  let hit: { use: DrumPiece; level: number } | null = null;
+  for (const k of order) {
+    const r = resolvePiece(k, piece);
+    if (r) {
+      kit = k;
+      hit = r;
+      break;
     }
   }
-  if (!use) return false;
+  if (!kit || !hit) return false;
 
-  const list = kit.pieces[use];
-  const pick = list[kit.rr[use] % list.length];
-  kit.rr[use] = (kit.rr[use] + 1) % Math.max(1, list.length);
+  const list = kit.pieces[hit.use];
+  const pick = list[kit.rr[hit.use] % list.length];
+  kit.rr[hit.use] = (kit.rr[hit.use] + 1) % Math.max(1, list.length);
 
-  const h = humanize(ctx, STRIPS.drums, when, velocity * level);
+  const strip =
+    kit === styled && style !== "default" ? DRUM_STRIP[style] : "drums";
+  const h = humanize(ctx, STRIPS[strip], when, velocity * hit.level);
   try {
     pick.inst.start({ note: pick.name, velocity: vel127(h.v), time: h.t });
     return true;
   } catch (e) {
     console.warn("[sampleBank] drum hit failed — will reload on next Play", e);
-    bank.drums = null;
+    if (kit === styled && style !== "default") delete bank.styleDrums[style];
+    else bank.drums = null;
     recomputeFlags(bank);
     return false;
   }
