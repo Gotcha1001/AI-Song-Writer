@@ -255,6 +255,38 @@ const PROFILES: Record<string, Omit<GenreProfile, "id">> = {
     phraseBars: 4,
     dotted: 0.15,
   },
+  industrial: {
+    label: "Industrial",
+    guide:
+      "Cold, mechanical and menacing. Verses are nearly spoken: a very narrow range (a 3rd), many repeated notes, whispered and sparse, with hard stops and silence between lines. The chorus erupts: a short, repeated, shouted hook on one or two pitches, then a sudden drop to silence. Use dotted or syncopated stabs that lock to the machine pulse; only the last word of a line is held.",
+    breath: { short: 2, long: 4 },
+    phraseBars: 2,
+    dotted: 0.25,
+  },
+  metal: {
+    label: "Metal",
+    guide:
+      "Aggressive and rhythmic. Verses are tight, shouted lines of repeated notes locked to the riff, with hard stops. Choruses open up into a long, soaring or screamed held note on the title word, with a wider range (a 5th or 6th). Short phrases, clean stops, a held power note at the end of each chorus line.",
+    breath: { short: 2, long: 4 },
+    phraseBars: 2,
+    dotted: 0.3,
+  },
+  trance: {
+    label: "Trance",
+    guide:
+      "Floating and euphoric. Long, arching, stepwise phrases with held notes that sit over the pulse, repeated and slowly developed. Sparse vocal lines (a line, then a long instrumental space), a rising chorus hook that is repeated, and a soaring held note at the peak.",
+    breath: { short: 2, long: 6 },
+    phraseBars: 4,
+    dotted: 0.2,
+  },
+  dubstep: {
+    label: "Dubstep",
+    guide:
+      "Half-time and sparse. Short, eerie phrases with lots of space, narrow range and repeated notes in the verse; the voice enters late and drops out for the drop. Long, held, emotional notes in a melodic chorus, or a chopped, rhythmic hook.",
+    breath: { short: 2, long: 6 },
+    phraseBars: 2,
+    dotted: 0.3,
+  },
   pop: {
     label: "Pop",
     guide:
@@ -276,11 +308,15 @@ export function genreProfile(genre: string, tempo: number): GenreProfile {
   else if (/reggae/.test(g)) id = "reggae";
   else if (/folk|acoustic|country/.test(g)) id = "folk";
   else if (/indie|lo-?fi/.test(g)) id = "indie";
+  else if (/industrial|\bebm\b|nine\s*inch/.test(g)) id = "industrial";
+  else if (/dubstep|brostep|riddim/.test(g)) id = "dubstep";
+  else if (/trance/.test(g)) id = "trance";
+  else if (/metal|thrash|djent/.test(g)) id = "metal";
   else if (/punk/.test(g)) id = "punk";
   else if (/rock/.test(g)) id = "rock";
 
   const p = PROFILES[id];
-  const slow = tempo > 0 && tempo <= 76 && id !== "punk";
+  const slow = tempo > 0 && tempo <= 76 && id !== "punk" && id !== "metal";
   return {
     id,
     ...p,

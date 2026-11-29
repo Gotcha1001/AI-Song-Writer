@@ -1,6 +1,8 @@
 // lib/audioEngine.ts
 // The band, 100 % sampled. Every instrument plays real samples loaded by
 // lib/sampleBank.ts (smplr); there are NO oscillators and no synth fallbacks.
+// Industrial, metal, trance and dubstep songs play their own drum kit and their
+// own bass / pad / guitar samples (lib/genreSound.ts) and groove (GROOVES below).
 // A note whose instrument is not loaded is silent, which is why the player waits
 // for the samples before it starts (waitForSamples).
 //
@@ -15,6 +17,8 @@
 //
 // All times are on the AudioContext clock, so the player can schedule ahead
 // and stay in time even when the browser is busy.
+import { getGenreStyle } from "@/lib/genreArrangement";
+import { soundProfileFor, type SoundProfile } from "@/lib/genreSound";
 import { pianoCompFor } from "@/lib/pianoComp";
 import {
   connectReverbSend,
@@ -37,7 +41,7 @@ import {
 /* --------------------------------- reverb ---------------------------------- */
 
 /** The size of the room the band is playing in. */
-export type ReverbRoom = "tight" | "studio" | "hall";
+export type ReverbRoom = "tight" | "studio" | "hall" | "cavern";
 
 interface RoomCfg {
   /** Seconds for the tail to fall 60 dB. */
@@ -84,6 +88,16 @@ const ROOMS: Record<ReverbRoom, RoomCfg> = {
     hp: 200,
     lp: 6000,
   },
+  // industrial: a huge, dark, empty hall (a factory floor): long and dull
+  cavern: {
+    rt60: 3.6,
+    seconds: 4,
+    pre: 0.032,
+    send: 0.15,
+    ret: 1,
+    hp: 180,
+    lp: 3800,
+  },
 };
 
 /** One knob for the whole reverb: 0 = dry, 1 = as designed, 1.5 = wetter. */
@@ -91,6 +105,11 @@ const REVERB_AMOUNT = 1;
 
 /** Which room suits a genre: ballads and soft songs get a hall, rock and dance stay tight. */
 export function roomForGenre(genre?: string): ReverbRoom {
+  const style = getGenreStyle(genre);
+  if (style === "industrial") return "cavern";
+  if (style === "trance") return "hall";
+  if (style === "metal") return "tight";
+  if (style === "dubstep") return "studio";
   const id = pianoCompFor(genre ?? "pop").id;
   if (id === "block" || id === "soft") return "hall";
   if (id === "rock" || id === "dance") return "tight";
@@ -185,6 +204,8 @@ export interface Session {
   input: GainNode;
   /** Extra reverb: feed this (as well as `input`) for a wetter sound. */
   wet: GainNode;
+  /** Which drum kit, bass, pad and guitar samples this song plays (its genre's sound). */
+  sound: SoundProfile;
   /** Fade out and disconnect. */
   stop(fadeSeconds?: number): void;
 }
@@ -192,6 +213,7 @@ export interface Session {
 export function createSession(
   ctx: AudioContext,
   room: ReverbRoom = "studio",
+  sound: SoundProfile = soundProfileFor(undefined),
 ): Session {
   const input = ctx.createGain();
   const cfg = ROOMS[room];
@@ -282,6 +304,7 @@ export function createSession(
     ctx,
     input,
     wet,
+    sound,
     stop(fade = 0.12) {
       const t = ctx.currentTime;
       out.gain.cancelScheduledValues(t);
@@ -335,7 +358,14 @@ export function bassNote(
   seconds: number,
   velocity = 0.85,
 ): void {
-  sampleBass(s.ctx, midi, when, Math.max(0.08, seconds), velocity);
+  sampleBass(
+    s.ctx,
+    midi,
+    when,
+    Math.max(0.08, seconds),
+    velocity,
+    s.sound.bass,
+  );
 }
 
 /** String section. Play several notes for a chord. */
@@ -346,7 +376,14 @@ export function stringsNote(
   seconds: number,
   velocity = 0.65,
 ): void {
-  sampleStrings(s.ctx, midi, when, Math.max(0.1, seconds), velocity);
+  sampleStrings(
+    s.ctx,
+    midi,
+    when,
+    Math.max(0.1, seconds),
+    velocity,
+    s.sound.strings,
+  );
 }
 
 /** Solo violin. */
@@ -382,7 +419,14 @@ export function guitarStrumNote(
   seconds: number,
   velocity = 0.7,
 ): void {
-  sampleGuitar(s.ctx, midi, when, Math.max(0.08, seconds), velocity);
+  sampleGuitar(
+    s.ctx,
+    midi,
+    when,
+    Math.max(0.08, seconds),
+    velocity,
+    s.sound.guitar,
+  );
 }
 
 /* ---------------------------------- melody ---------------------------------- */
@@ -454,7 +498,13 @@ export function drumHit(
   when: number,
   vel: number,
 ): void {
-  sampleDrum(s.ctx, piece, when, Math.min(1, Math.max(0.05, vel)));
+  sampleDrum(
+    s.ctx,
+    piece,
+    when,
+    Math.min(1, Math.max(0.05, vel)),
+    s.sound.drums,
+  );
 }
 
 /** Shaker (sampled maraca / cabasa / shaker). */
@@ -482,7 +532,8 @@ export function handPercNote(
 
 /** Metronome click: a sampled clave / rim hit, louder on the accent. */
 export function click(s: Session, when: number, accent: boolean): void {
-  drumHit(s, "clave", when, accent ? 0.9 : 0.55);
+  // always the standard kit's clave: the metronome should not change with the genre
+  sampleDrum(s.ctx, "clave", when, accent ? 0.9 : 0.55, "default");
 }
 
 /** Single hits kept for any caller that still uses them (vol is the old 0..0.5 scale). */
@@ -532,6 +583,14 @@ interface Groove {
   hat: number[];
   /** Steps where an open hat rings during choruses. */
   chorusOpen: number[];
+  /** Steps where an open hat rings in every section (trance: the off-beat open hat). */
+  openAlways: number[];
+  /** A busier kick pattern for choruses (metal: the double kick). */
+  chorusKick?: number[];
+  /** Keep the whole kick pattern in a thin intro (trance and dubstep never drop the kick). */
+  introKick: boolean;
+  /** The fill into the next section (4/4, steps 9..15), instead of the standard snare / tom fill. */
+  fill?: Record<number, FillHit[]>;
   /** 0 = straight eighths, 1 = full triplet shuffle on the off-beat. */
   swing: number;
 }
@@ -559,9 +618,67 @@ function groove(g: Partial<Groove> & { swing?: number }): Groove {
     clap: g.clap ?? NONE,
     hat: g.hat ?? NONE,
     chorusOpen: g.chorusOpen ?? [],
+    openAlways: g.openAlways ?? [],
+    chorusKick: g.chorusKick,
+    introKick: g.introKick ?? false,
+    fill: g.fill,
     swing: g.swing ?? 0,
   };
 }
+
+type FillHit = [DrumPiece, number];
+
+/* ---- fills of the heavy / electronic genres (4/4, steps 9..15; step 8 plays the groove) ---- */
+
+/** Industrial: a hard snare / low-tom march that stops dead on the downbeat. */
+const FILL_INDUSTRIAL: Record<number, FillHit[]> = {
+  10: [["snare", 0.7]],
+  12: [
+    ["snare", 0.85],
+    ["tomLow", 0.7],
+  ],
+  14: [
+    ["snare", 0.95],
+    ["tomLow", 0.85],
+  ],
+  15: [["snare", 1]],
+};
+
+/** Metal: double-kick run with a tom cascade. */
+const FILL_METAL: Record<number, FillHit[]> = {
+  9: [["kick", 0.8]],
+  10: [["tomHigh", 0.85]],
+  11: [["kick", 0.8]],
+  12: [["tomHigh", 0.9]],
+  13: [["tomLow", 0.9]],
+  14: [
+    ["tomLow", 0.95],
+    ["kick", 0.9],
+  ],
+  15: [
+    ["snare", 1],
+    ["kick", 1],
+  ],
+};
+
+/** Trance: the classic snare roll that builds into the drop, getting louder every step. */
+const FILL_TRANCE: Record<number, FillHit[]> = {
+  8: [["snare", 0.3]],
+  9: [["snare", 0.36]],
+  10: [["snare", 0.43]],
+  11: [["snare", 0.5]],
+  12: [["snare", 0.6]],
+  13: [["snare", 0.72]],
+  14: [["snare", 0.84]],
+  15: [["snare", 0.97]],
+};
+
+/** Dubstep: nearly nothing, a breath before the drop: a single clap and a reverse-style tail of hats. */
+const FILL_DUBSTEP: Record<number, FillHit[]> = {
+  12: [["clap", 0.8]],
+  14: [["snare", 0.7]],
+  15: [["snare", 0.95]],
+};
 
 const GROOVES: Record<string, Groove> = {
   pop: groove({
@@ -626,6 +743,44 @@ const GROOVES: Record<string, Groove> = {
     snare: P(".... 7... .... 7..."),
     hat: P("2.2. 2.2. 2.2. 2.2."),
   }),
+  // industrial: heavy, mechanical, a little behind the beat of a machine. Kick and
+  // snare are doubled with a clap, the hats tick on the sixteenths.
+  industrial: groove({
+    kick: P("9..6 ..7. 9... ..5."),
+    snare: P(".... 9... .... 9..."),
+    clap: P(".... 6... .... 6..."),
+    hat: P("6.4. 6.4. 6.4. 6.4."),
+    chorusOpen: [6, 14],
+    fill: FILL_INDUSTRIAL,
+  }),
+  // metal: verses chug on eighth-note kicks, choruses run the double kick
+  metal: groove({
+    kick: P("9.6. 9.7. 9.6. 9.7."),
+    chorusKick: P("9696 9797 9696 9797"),
+    snare: P(".... 9... .... 9..."),
+    hat: P("8.6. 8.6. 8.6. 8.6."),
+    chorusOpen: [6, 14],
+    fill: FILL_METAL,
+  }),
+  // trance: four on the floor, a clap on 2 and 4, the open hat on every off-beat
+  trance: groove({
+    kick: P("9... 9... 9... 9..."),
+    clap: P(".... 9... .... 9..."),
+    hat: P("5.4. 5.4. 5.4. 5.4."),
+    openAlways: [2, 6, 10, 14],
+    introKick: true,
+    fill: FILL_TRANCE,
+  }),
+  // dubstep: half-time. The kick on 1, the snare on 3 (with a clap), fast hats
+  dubstep: groove({
+    kick: P("9... .... .... ..6."),
+    snare: P(".... .... 9... ...."),
+    clap: P(".... .... 6... ...."),
+    hat: P("6.3. 6.3. 6.3. 6.3."),
+    chorusOpen: [14],
+    introKick: true,
+    fill: FILL_DUBSTEP,
+  }),
 };
 
 /** 3/4: 12 sixteenth steps, "oom-pah-pah". */
@@ -636,12 +791,12 @@ const WALTZ = groove({
 });
 
 function grooveFor(genre?: string): Groove {
+  const style = getGenreStyle(genre);
+  if (style) return GROOVES[style];
   const id = pianoCompFor(genre ?? "pop").id;
   if (id === "block") return GROOVES.ballad;
   return GROOVES[id] ?? GROOVES.pop;
 }
-
-type FillHit = [DrumPiece, number];
 
 /** The drummer's fill into the next section (4/4, steps 9..15; step 8 plays the groove). */
 const FILL_44: Record<number, FillHit[]> = {
@@ -735,7 +890,7 @@ export function drumBeatHits(
 
     // fills replace the groove
     if (lastBar) {
-      const table = waltz ? FILL_34 : FILL_44;
+      const table = waltz ? FILL_34 : (g.fill ?? FILL_44);
       const from = waltz ? 8 : 9;
       if (step >= from) {
         for (const [piece, v] of table[step] ?? []) hit(piece, frac, v);
@@ -746,11 +901,13 @@ export function drumBeatHits(
       continue;
     }
 
-    const openHere = chorus && g.chorusOpen.includes(step);
+    const openHere =
+      g.openAlways.includes(step) || (chorus && g.chorusOpen.includes(step));
 
-    // a thin intro keeps only the kick on the downbeat
-    if (g.kick[step] > 0 && (!thin || step === 0))
-      hit("kick", frac, g.kick[step]);
+    // a thin intro keeps only the kick on the downbeat (trance and dubstep keep it all)
+    const kickPattern = chorus && g.chorusKick ? g.chorusKick : g.kick;
+    if (kickPattern[step] > 0 && (!thin || step === 0 || g.introKick))
+      hit("kick", frac, kickPattern[step]);
     if (!thin) {
       if (g.snare[step] > 0)
         hit("snare", frac, g.snare[step] * (chorus ? 1.04 : 1));

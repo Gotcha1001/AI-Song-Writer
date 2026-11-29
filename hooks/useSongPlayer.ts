@@ -41,8 +41,11 @@ import {
 import { createAtmosphere, type Atmosphere } from "@/lib/atmosphere";
 import {
   getArrangementFamily,
+  getGenreStyle,
   type ArrangementFamily,
+  type GenreStyle,
 } from "@/lib/genreArrangement";
+import { sampleNeedsFor, soundProfileFor } from "@/lib/genreSound";
 import { bassRoot, stringsPowerChord, voiceChord } from "@/lib/music";
 import { compHitsAt, pianoCompFor } from "@/lib/pianoComp";
 import type { SongBar, SongSection } from "@/lib/songTypes";
@@ -72,6 +75,17 @@ export const ATMOSPHERE_GENRE: Record<ArrangementFamily, number> = {
   latin: 0.8,
   dance: 0.75,
   rock: 0.65,
+};
+/**
+ * The heavy / electronic genres have their own bed (lib/atmosphere.ts). The
+ * industrial one is a main ingredient of the sound (think Nine Inch Nails), so it
+ * stays well up in the mix; under metal it only adds weight.
+ */
+export const ATMOSPHERE_STYLE: Record<GenreStyle, number> = {
+  industrial: 1.25,
+  metal: 0.55,
+  trance: 0.85,
+  dubstep: 1,
 };
 
 export interface FlatBar {
@@ -533,6 +547,9 @@ export function useSongPlayer({
   const flat = useMemo(() => flattenBars(sections), [sections]);
   // How the piano comps in this genre (reggae off-beat chops, boom-chick, ...).
   const compStyle = useMemo(() => pianoCompFor(genre), [genre]);
+  // The genre's sound: drum kit, bass / pad / guitar samples, ambient bed (lib/genreSound.ts).
+  const sound = useMemo(() => soundProfileFor(genre), [genre]);
+  const sampleNeeds = useMemo(() => sampleNeedsFor(genre), [genre]);
   // Rhythm guitar, flute counter-melody and violin harmony (see lib/arrangement.ts).
   // The rules always run; a stored plan, where it is valid, takes over from them.
   const rulesArrangement = useMemo(
@@ -631,6 +648,7 @@ export function useSongPlayer({
     dynamics,
     drumPlan,
     genre,
+    sampleNeeds,
     autoMix,
   };
   const live = useRef(snapshot);
@@ -638,19 +656,31 @@ export function useSongPlayer({
     live.current = snapshot;
   });
 
-  // Preload samples in the background. On Play, ensureSamples reconnects
-  // the bus to the real session input. Skip if context was closed.
+  // Preload samples in the background (and the genre's own drum kit and instruments).
+  // On Play, ensureSamples reconnects the bus to the real session input. Skip if
+  // context was closed, and never re-route a song that is already playing.
   useEffect(() => {
     let ctx = audioRef.current;
     if (!ctx || ctx.state === "closed") {
       ctx = new AudioContext();
       audioRef.current = ctx;
     }
-    if (ctx.state === "closed") return;
+    if (ctx.state === "closed" || sessionRef.current) return;
     const dummy = ctx.createGain();
     dummy.gain.value = 1;
-    void ensureSamples(ctx, dummy);
-  }, []);
+    void ensureSamples(ctx, dummy, sampleNeeds);
+  }, [sampleNeeds]);
+
+  // Industrial and metal ARE drums and distorted guitars, trance and dubstep are
+  // drums: switch those on once when the genre is known (the toggles still work).
+  const bandDefaultsFor = useRef<string | null>(null);
+  useEffect(() => {
+    const style = getGenreStyle(genre);
+    if (!style || bandDefaultsFor.current === style) return;
+    bandDefaultsFor.current = style;
+    if (sound.bandDefaults.drums) setDrumsOn(true);
+    if (sound.bandDefaults.guitar) setGuitarOn(true);
+  }, [genre, sound]);
 
   // When song data arrives (async), pre-enable instruments the user selected.
   useEffect(() => {
@@ -736,16 +766,21 @@ export function useSongPlayer({
       }
       if (ctx.state === "suspended") void ctx.resume();
 
-      const session = createSession(ctx, roomForGenre(live.current.genre));
+      const session = createSession(
+        ctx,
+        roomForGenre(live.current.genre),
+        soundProfileFor(live.current.genre),
+      );
       sessionRef.current = session;
-      // the ambient bed under the song: one continuous pad per play
-      const atmosphere = createAtmosphere(session);
+      // the ambient bed under the song: one continuous pad per play, in the
+      // genre's character (industrial = the cold, dirty machine bed)
+      const atmosphere = createAtmosphere(session, session.sound.atmosphere);
       atmosphereRef.current = atmosphere;
       let atmosphereLevel = -1; // last level sent to it (-1 = none yet)
 
       // Route the sampled instruments into this session. Play only gets here
       // once the samples are loaded (see playFrom), because there is no synth fallback.
-      void ensureSamples(ctx, session.input);
+      void ensureSamples(ctx, session.input, live.current.sampleNeeds);
 
       const pos = { bar: startBar, beat: 0, time: ctx.currentTime + 0.1 };
       let endTime: number | null = null;
@@ -829,7 +864,9 @@ export function useSongPlayer({
           const kind = L.drumPlan[bar]?.kind ?? "other";
           const target = L.atmosphereOn
             ? ATMOSPHERE_SECTION[kind] *
-              ATMOSPHERE_GENRE[getArrangementFamily(L.genre)] *
+              (session.sound.style
+                ? ATMOSPHERE_STYLE[session.sound.style]
+                : ATMOSPHERE_GENRE[getArrangementFamily(L.genre)]) *
               (singing ? 0.85 : 1)
             : 0;
           if (Math.abs(target - atmosphereLevel) > 0.01) {
@@ -1203,7 +1240,8 @@ export function useSongPlayer({
       // resume inside the click, before any await, so the browser allows audio
       if (ctx.state === "suspended") void ctx.resume();
 
-      if (samplesReady(ctx)) {
+      const needs = live.current.sampleNeeds;
+      if (samplesReady(ctx, needs)) {
         setSamplesLoading(false);
         startNow(startBar);
         return;
@@ -1212,7 +1250,7 @@ export function useSongPlayer({
       const c = ctx;
       // first visit: allow a slow download; later: do not hold Play up for long
       const patience = sampleStatus(c).loaded.length > 0 ? 8_000 : 45_000;
-      void waitForSamples(c, c.createGain(), patience).then(() => {
+      void waitForSamples(c, c.createGain(), patience, needs).then(() => {
         if (playToken.current !== token) return; // stopped or replaced meanwhile
         setSamplesLoading(false);
         startNow(startBar);

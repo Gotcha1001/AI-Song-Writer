@@ -15,6 +15,8 @@
 // notes in 4/4 and 3/4, eighth notes in 6/8 (that is how the player counts).
 // 0.5 is therefore "the and of beat 1" (an off-beat) in 4/4 and 3/4.
 
+import { getGenreStyle } from "@/lib/genreArrangement";
+
 export type CompKind = "chord" | "bass";
 
 export interface CompHit {
@@ -295,12 +297,131 @@ export const COMP_STYLES: Record<string, CompStyle> = {
       6: [B(0, 1.2, 0.6), B(3, 1.2, 0.6), C(2, 0.6, 0.5), C(5, 0.6, 0.5)],
     },
   },
+
+  /** Industrial: a relentless, mechanical eighth-note bass pulse under a cold, held cluster. */
+  industrial: {
+    id: "industrial",
+    label: "Mechanical pulse",
+    pedal: false,
+    roll: 0,
+    hits: {
+      4: [
+        ...Array.from({ length: 8 }, (_, i) =>
+          B(
+            i / 2,
+            0.4,
+            i % 4 === 0 ? 0.78 : i % 2 === 0 ? 0.66 : 0.52,
+            i === 0,
+          ),
+        ),
+        C(0, 1.6, 0.4),
+        C(2, 1.4, 0.34),
+        C(3.5, 0.4, 0.3),
+      ],
+      3: [
+        ...Array.from({ length: 6 }, (_, i) =>
+          B(i / 2, 0.4, i % 2 === 0 ? 0.7 : 0.52, i === 0),
+        ),
+        C(0, 2, 0.38),
+      ],
+      6: [
+        ...Array.from({ length: 6 }, (_, i) =>
+          B(i, 0.8, i % 3 === 0 ? 0.74 : 0.55, i === 0),
+        ),
+        C(0, 3, 0.38),
+        C(3, 2.5, 0.32),
+      ],
+    },
+  },
+
+  /** Metal: palm-muted chugging eighths on the root, power-chord stabs on the accents. */
+  metal: {
+    id: "metal",
+    label: "Palm-muted chug",
+    pedal: false,
+    roll: 0,
+    hits: {
+      4: [
+        ...Array.from({ length: 8 }, (_, i) =>
+          B(
+            i / 2,
+            0.36,
+            i % 2 === 0 ? (i % 4 === 0 ? 0.82 : 0.7) : 0.58,
+            i % 4 === 0,
+          ),
+        ),
+        C(0, 0.45, 0.55),
+        C(1.5, 0.3, 0.42),
+        C(2, 0.45, 0.52),
+        C(3.5, 0.3, 0.42),
+      ],
+      3: [
+        ...Array.from({ length: 6 }, (_, i) =>
+          B(i / 2, 0.36, i % 2 === 0 ? 0.74 : 0.56, i === 0),
+        ),
+        C(0, 0.45, 0.52),
+      ],
+      6: [
+        ...Array.from({ length: 6 }, (_, i) =>
+          B(i, 0.7, i % 3 === 0 ? 0.78 : 0.6, i % 3 === 0),
+        ),
+        C(0, 0.8, 0.5),
+        C(3, 0.8, 0.5),
+      ],
+    },
+  },
+
+  /** Trance: a rolling off-beat bass, a long held chord and plucked sixteenth stabs. */
+  trance: {
+    id: "trance",
+    label: "Rolling off-beat",
+    pedal: true,
+    roll: 0.004,
+    hits: {
+      4: [
+        ...Array.from({ length: 4 }, (_, b) => B(b + 0.5, 0.34, 0.64)),
+        B(0, 0.4, 0.5),
+        C(0, 3.6, 0.36),
+        C(1.5, 0.25, 0.42),
+        C(2.75, 0.25, 0.4),
+        C(3.5, 0.25, 0.42),
+      ],
+      3: [
+        ...Array.from({ length: 3 }, (_, b) => B(b + 0.5, 0.34, 0.62)),
+        C(0, 2.8, 0.36),
+        C(1.5, 0.25, 0.4),
+      ],
+      6: [B(2, 0.6, 0.6), B(5, 0.6, 0.6), C(0, 5, 0.36), C(3, 0.5, 0.4)],
+    },
+  },
+
+  /** Dubstep: half-time. One huge sub note, a stab on the snare, then silence. */
+  dubstep: {
+    id: "dubstep",
+    label: "Half-time sub",
+    pedal: false,
+    roll: 0,
+    hits: {
+      4: [
+        B(0, 2.4, 0.84, true),
+        C(0, 0.5, 0.5),
+        C(2, 0.3, 0.46),
+        B(3.5, 0.45, 0.62),
+        C(3.5, 0.25, 0.4),
+      ],
+      3: [B(0, 2, 0.82, true), C(0, 0.5, 0.48), C(2, 0.3, 0.4)],
+      6: [B(0, 3.5, 0.82, true), C(0, 0.6, 0.48), C(3, 0.4, 0.44)],
+    },
+  },
 };
 
 /** Picks the comping style for a genre name ("Reggae", "Soul / R&B", "Power ballad" ...). */
 export function pianoCompFor(genre: string): CompStyle {
   const g = (genre || "").toLowerCase();
-  if (/reggae|ska|dub/.test(g)) return COMP_STYLES.reggae;
+  // the heavy / electronic styles first: "dubstep" must not be read as reggae "dub"
+  const style = getGenreStyle(g);
+  if (style) return COMP_STYLES[style];
+  if (/reggae|\bska\b|\bdub\b/.test(g)) return COMP_STYLES.reggae;
   if (/ballad|ambient|cinematic|classical|soundtrack/.test(g))
     return COMP_STYLES.block;
   if (/soul|r&b|r\s*and\s*b|gospel|funk/.test(g)) return COMP_STYLES.soul;
@@ -308,7 +429,7 @@ export function pianoCompFor(genre: string): CompStyle {
   if (/jazz|swing/.test(g)) return COMP_STYLES.jazz;
   if (/latin|salsa|bossa|samba/.test(g)) return COMP_STYLES.latin;
   if (/folk|acoustic|country|bluegrass/.test(g)) return COMP_STYLES.folk;
-  if (/rock|metal|punk|alternative/.test(g)) return COMP_STYLES.rock;
+  if (/rock|punk|alternative/.test(g)) return COMP_STYLES.rock;
   if (/indie|lo-?fi|chill/.test(g)) return COMP_STYLES.soft;
   if (/dance|edm|electro|house|techno/.test(g)) return COMP_STYLES.dance;
   return COMP_STYLES.pop;

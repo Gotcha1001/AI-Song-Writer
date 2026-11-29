@@ -2,7 +2,12 @@
 // Builds the prompt and turns the model's raw text into a clean, validated song.
 // The chords are checked against the key, so a song in Bm can never end up
 // with a C major or Bb chord in it.
-import { CHORD_RE, LIMITS, timeSignatureLabel } from "./songOptions";
+import {
+  CHORD_RE,
+  genreNotes,
+  LIMITS,
+  timeSignatureLabel,
+} from "./songOptions";
 
 export interface PromptInput {
   topic: string;
@@ -434,11 +439,14 @@ Rules:
     `Topic: ${input.topic}`,
     `Mood: ${input.mood}`,
     `Genre / style: ${input.genre}`,
+    ...(genreNotes(input.genre)
+      ? [`Genre notes: ${genreNotes(input.genre)}`]
+      : []),
     `Lyrics language: ${input.language}`,
     `Length: ${input.targetBars} bars`,
     `Time signature: ${timeSignatureLabel(input.beatsPerBar)}`,
     `Key: ${input.requestedKey ?? "your choice (whatever suits the mood)"}`,
-    `Tempo: ${input.requestedTempo ? `${input.requestedTempo} BPM` : "your choice (whatever suits the mood)"}`,
+    `Tempo: ${input.requestedTempo ? `${input.requestedTempo} BPM` : "your choice (whatever suits the genre and mood)"}`,
     ...(input.styleReference
       ? [
           `Style prompt (the user's words): ${input.styleReference}`,

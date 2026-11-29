@@ -14,6 +14,8 @@ import { getCurrentUser } from "./lib/auth";
 import {
   CHORD_RE,
   CUSTOM_GENRE,
+  canonicalGenre,
+  detectGenreFromStyle,
   LENGTH_OPTIONS,
   LIMITS,
   STYLE_AUTO_GENRE,
@@ -194,6 +196,10 @@ export const request = mutation({
         );
       genre = CUSTOM_GENRE; // replaced by the style brief's genre tag
     }
+    // A style prompt that names a genre or an artist ("like Nine Inch Nails")
+    // decides the genre, whatever the list says: that song is Industrial.
+    const detected = detectGenreFromStyle(styleReference);
+    if (detected) genre = detected;
     const language =
       args.language.trim().slice(0, LIMITS.languageMax) || "English";
     const targetBars = LENGTH_OPTIONS.find(
@@ -394,7 +400,9 @@ export const saveStyleBrief = internalMutation({
     await ctx.db.patch(songId, {
       styleBrief: brief,
       // only a "Custom" song takes its genre from the brief
-      ...(genre && song.genre === CUSTOM_GENRE ? { genre } : {}),
+      ...(genre && song.genre === CUSTOM_GENRE
+        ? { genre: canonicalGenre(genre) ?? genre }
+        : {}),
     });
   },
 });

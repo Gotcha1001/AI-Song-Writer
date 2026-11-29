@@ -33,7 +33,7 @@ export function buildBriefPrompt(reference: string): {
 
 Reply with ONE JSON object and nothing else (no markdown, no fences):
 {
-  "genre": "2-3 word genre tag, e.g. industrial rock",
+  "genre": "2-3 word genre tag, e.g. industrial rock. Use the words industrial, metal, trance or dubstep whenever the style belongs to one of those worlds",
   "sound": "one sentence: the overall sound and feel",
   "tempo": "typical BPM range and groove, e.g. 90-105 BPM, slow and menacing",
   "meter": "usual time signature",
