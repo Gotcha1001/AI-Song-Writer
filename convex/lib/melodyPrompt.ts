@@ -102,7 +102,7 @@ const LETTER_PC = [0, 2, 4, 5, 7, 9, 11];
 const MAJOR = [0, 2, 4, 5, 7, 9, 11];
 const MINOR = [0, 2, 3, 5, 7, 8, 10];
 
-interface KeyLite {
+export interface KeyLite {
   name: string;
   minor: boolean;
   tonicPc: number;
@@ -112,7 +112,7 @@ interface KeyLite {
   pcs: number[];
 }
 
-function parseKeyLite(key: string): KeyLite {
+export function parseKeyLite(key: string): KeyLite {
   const m = /^([A-G])([#b]?)(m?)$/.exec(key.trim());
   const letter = m ? LETTERS.indexOf(m[1]) : 0;
   const acc = m ? (m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0) : 0;
@@ -130,7 +130,7 @@ function parseKeyLite(key: string): KeyLite {
 
 const CHORD_PARTS = /^([A-G])([#b]?)([^/]*)(?:\/([A-G])([#b]?))?$/;
 
-function chordPcs(chord: string): number[] | null {
+export function chordPcs(chord: string): number[] | null {
   const m = CHORD_PARTS.exec(chord);
   if (!m) return null;
   const root =
@@ -159,7 +159,7 @@ function chordPcs(chord: string): number[] | null {
 }
 
 /** The scale degrees (0-6) that are notes of this chord, e.g. "0 2 4". */
-function chordDegrees(chord: string, key: KeyLite): string {
+export function chordDegrees(chord: string, key: KeyLite): string {
   const pcs = chordPcs(chord);
   if (!pcs) return "?";
   const degs = key.pcs
@@ -773,7 +773,7 @@ function asRecord(x: unknown): Record<string, unknown> {
 }
 
 /** Pieces to pad a bar with when the model's lengths came up a little short. */
-function restPieces(left: number): number[] {
+export function restPieces(left: number): number[] {
   const out: number[] = [];
   for (const p of [16, 12, 8, 6, 4, 3, 2, 1]) {
     while (left >= p) {

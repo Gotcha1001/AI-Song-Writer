@@ -110,3 +110,18 @@ export const arrangementValidator = v.object({
   flute: v.array(v.array(arrangementNoteValidator)),
   violin: v.array(v.array(arrangementNoteValidator)),
 });
+
+/* ------------------------------- instrumental ------------------------------ */
+
+/** The lead voice of an instrumental piece. */
+export const leadInstrumentValidator = v.union(
+  v.literal("leadGuitar"),
+  v.literal("sax"),
+);
+
+/** Lifecycle of the improvised solo track (instrumental songs only). */
+export const soloStatusValidator = v.union(
+  v.literal("composing"),
+  v.literal("ready"),
+  v.literal("failed"),
+);

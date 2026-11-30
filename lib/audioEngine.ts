@@ -28,12 +28,14 @@ import {
   sampleElectric,
   sampleFlute,
   sampleGuitar,
+  sampleLead,
   samplePiano,
   sampleStrings,
   sampleViolin,
   sampleVoice,
   sampleWarm,
   type DrumPiece,
+  type SampleKind,
 } from "@/lib/sampleBank";
 
 /* ------------------------------- shared bits ------------------------------- */
@@ -426,6 +428,28 @@ export function guitarStrumNote(
     Math.max(0.08, seconds),
     velocity,
     s.sound.guitar,
+  );
+}
+
+/**
+ * One note of the lead instrument of an instrumental (lead guitar or sax).
+ * `kind` is the sample picked by lib/instrumental.ts -> leadVoiceFor().
+ */
+export function leadNote(
+  s: Session,
+  kind: SampleKind,
+  midi: number,
+  when: number,
+  seconds: number,
+  velocity = 0.85,
+): void {
+  sampleLead(
+    s.ctx,
+    kind,
+    midi,
+    when,
+    Math.max(0.1, seconds),
+    Math.min(1, Math.max(0.05, velocity)),
   );
 }
 

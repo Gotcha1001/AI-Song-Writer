@@ -13,6 +13,7 @@ import type * as appearance from "../appearance.js";
 import type * as lib_appearance from "../lib/appearance.js";
 import type * as lib_arrangementPrompt from "../lib/arrangementPrompt.js";
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_instrumentalPrompt from "../lib/instrumentalPrompt.js";
 import type * as lib_melodyPrompt from "../lib/melodyPrompt.js";
 import type * as lib_openrouter from "../lib/openrouter.js";
 import type * as lib_songOptions from "../lib/songOptions.js";
@@ -35,6 +36,7 @@ declare const fullApi: ApiFromModules<{
   "lib/appearance": typeof lib_appearance;
   "lib/arrangementPrompt": typeof lib_arrangementPrompt;
   "lib/auth": typeof lib_auth;
+  "lib/instrumentalPrompt": typeof lib_instrumentalPrompt;
   "lib/melodyPrompt": typeof lib_melodyPrompt;
   "lib/openrouter": typeof lib_openrouter;
   "lib/songOptions": typeof lib_songOptions;

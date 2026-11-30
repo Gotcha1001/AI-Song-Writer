@@ -46,6 +46,8 @@ export type SampleKind =
   | "warm"
   // loaded on first use:
   | "electric"
+  | "leadGuitar" // overdriven lead guitar (instrumental page)
+  | "sax" // alto sax (instrumental page)
   | "bell"
   | "voiceAah"
   | "voiceOoh"
@@ -145,6 +147,8 @@ const KIT: Record<Exclude<SampleKind, "piano">, string> = {
   guitar: "MusyngKite",
   warm: "FluidR3_GM",
   electric: "MusyngKite",
+  leadGuitar: "MusyngKite",
+  sax: "MusyngKite",
   bell: "MusyngKite",
   voiceAah: "MusyngKite",
   voiceOoh: "MusyngKite",
@@ -166,6 +170,8 @@ const SOUNDFONT_NAME: Record<Exclude<SampleKind, "piano">, string> = {
   guitar: "acoustic_guitar_nylon",
   warm: "clarinet",
   electric: "electric_guitar_clean",
+  leadGuitar: "overdriven_guitar",
+  sax: "alto_sax",
   bell: "music_box",
   voiceAah: "choir_aahs",
   voiceOoh: "voice_oohs",
@@ -500,6 +506,26 @@ const STRIPS: Record<StripId, StripCfg> = {
     jitterMs: 7,
     velJitter: 0.06,
   },
+  leadGuitar: {
+    gain: 1.5,
+    velCurve: 0.5,
+    pan: 0.15,
+    hpf: 110,
+    lpf: 7800,
+    send: 0.2,
+    jitterMs: 4,
+    velJitter: 0.05,
+  },
+  sax: {
+    gain: 1.7,
+    velCurve: 0.5,
+    pan: -0.1,
+    hpf: 160,
+    lpf: 8000,
+    send: 0.22,
+    jitterMs: 6,
+    velJitter: 0.05,
+  },
   bell: {
     gain: 1.3,
     velCurve: 0.5,
@@ -617,7 +643,14 @@ const ALL_KINDS: SampleKind[] = [
 ];
 
 /** Loaded the first time a note asks for them. */
-const LAZY_KINDS: SampleKind[] = ["electric", "bell", "voiceAah", "voiceOoh"];
+const LAZY_KINDS: SampleKind[] = [
+  "electric",
+  "leadGuitar",
+  "sax",
+  "bell",
+  "voiceAah",
+  "voiceOoh",
+];
 
 /* --------------------------------- helpers --------------------------------- */
 
@@ -1501,6 +1534,30 @@ export function sampleElectric(
   velocity: number,
 ): boolean {
   return play(ctx, "electric", midi, when, duration, velocity);
+}
+
+/**
+ * The lead voice of an instrumental: a lead guitar kind ("leadGuitar",
+ * "electric", "gtrDist") or "sax". While it is still loading, a clarinet /
+ * clean guitar stands in so there is no hole in the piece.
+ */
+export function sampleLead(
+  ctx: AudioContext,
+  kind: SampleKind,
+  midi: number,
+  when: number,
+  duration: number,
+  velocity: number,
+): boolean {
+  return play(
+    ctx,
+    kind,
+    midi,
+    when,
+    duration,
+    velocity,
+    kind === "sax" ? "warm" : "electric",
+  );
 }
 
 export function sampleBell(

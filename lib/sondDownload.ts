@@ -60,7 +60,7 @@ export function downloadSongMidi(o: SongMidiDownload): void {
   saveBlob(toBlob(zip, "application/zip"), `${fileSlug(o.title)}-midi.zip`);
 }
 
-/** Downloads the melody as printable sheet music (PDF). */
+/** Downloads the melody as printable sheet music (PDF). Also used for a solo sheet. */
 export async function downloadMelodySheetPdf(
   o: MelodyPdfOptions,
 ): Promise<void> {
@@ -76,11 +76,14 @@ export async function downloadSongBundle(
   pdf: SongPdfOptions,
   sheet: MelodyPdfOptions,
   midi: SongMidiDownload,
+  /** Instrumentals: the improvisation as a second sheet. */
+  soloSheet?: MelodyPdfOptions,
 ): Promise<void> {
   const slug = fileSlug(pdf.title);
-  const [chartDoc, sheetDoc] = await Promise.all([
+  const [chartDoc, sheetDoc, soloDoc] = await Promise.all([
     buildSongPdf(pdf),
     buildMelodyPdf(sheet),
+    soloSheet ? buildMelodyPdf(soloSheet) : Promise.resolve(null),
   ]);
   const zip = buildZip([
     {
@@ -91,6 +94,14 @@ export async function downloadSongBundle(
       name: `${slug}-melody-sheet.pdf`,
       data: new Uint8Array(sheetDoc.output("arraybuffer")),
     },
+    ...(soloDoc
+      ? [
+          {
+            name: `${slug}-solo-sheet.pdf`,
+            data: new Uint8Array(soloDoc.output("arraybuffer")),
+          },
+        ]
+      : []),
     ...midiEntries(midi, "midi/"),
   ]);
   saveBlob(toBlob(zip, "application/zip"), `${slug}.zip`);

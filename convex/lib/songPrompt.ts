@@ -5,8 +5,12 @@
 import {
   CHORD_RE,
   genreNotes,
+  INSTRUMENTAL_LAYOUTS,
+  instrumentalGenreNotes,
+  leadInstrumentLabel,
   LIMITS,
   timeSignatureLabel,
+  type LeadInstrumentKey,
 } from "./songOptions";
 
 export interface PromptInput {
@@ -24,6 +28,11 @@ export interface PromptInput {
   styleReference?: string;
   /** Distilled musical traits for that style (see stylePrompt.ts). */
   styleBrief?: string;
+  /**
+   * Set for an instrumental piece (the "Instrumental" page): no lyrics, only a
+   * chord chart that a lead guitar or sax plays the melody and the solo over.
+   */
+  instrumental?: { lead: LeadInstrumentKey };
 }
 
 export interface ParsedSegment {
@@ -392,6 +401,18 @@ export function buildPrompt(input: PromptInput): {
           : "No borrowed chords."
       } Never write a chord whose root is not a note of your chosen key's scale: for example a C or Bb chord does not belong in B minor. Start and end the song on the tonic chord, and set \"key\" to that tonic.`;
 
+  if (input.instrumental) {
+    return buildInstrumentalPrompt(input, {
+      barRule,
+      keyRules,
+      exKey,
+      exA,
+      exB,
+      exC,
+      rich,
+    });
+  }
+
   const system = `You are a professional songwriter and arranger. You write ORIGINAL, singable songs and lay them out as chord charts, bar by bar.
 
 Reply with ONE JSON object and nothing else: no markdown, no code fences, no commentary.
@@ -465,6 +486,101 @@ Rules:
   return { system, user: `Write the song.\n\n${lines.join("\n")}` };
 }
 
+/**
+ * The prompt of an instrumental piece. Same strict key / chord rules as a
+ * song (so the chart can never leave its key), but no lyrics: the AI writes a
+ * chord chart with a written "head" and improvised "solo" sections. The lead
+ * melody and the solo itself are composed in the next AI steps
+ * (instrumentalPrompt.ts), over this chart.
+ */
+function buildInstrumentalPrompt(
+  input: PromptInput,
+  c: {
+    barRule: string;
+    keyRules: string;
+    exKey: KeyInfo;
+    exA: string;
+    exB: string;
+    exC: string;
+    rich: boolean;
+  },
+): { system: string; user: string } {
+  const lead = leadInstrumentLabel(input.instrumental?.lead).toLowerCase();
+  const requested = parseKey(input.requestedKey);
+  const notes = instrumentalGenreNotes(input.genre) ?? genreNotes(input.genre);
+
+  const system = `You are a professional composer and arranger. You write ORIGINAL instrumental pieces for a ${lead} playing over a rhythm section (piano, bass, drums), and lay them out as a chord chart, bar by bar. There are NO lyrics and no singing: the ${lead} plays the melody and the solo, which are added in a later step.
+
+Reply with ONE JSON object and nothing else: no markdown, no code fences, no commentary.
+
+JSON shape:
+{
+  "title": "string",
+  "key": "${c.exKey.name}",
+  "tempo": 92,
+  "sections": [
+    {
+      "name": "Head",
+      "bars": [
+        { "segments": [
+            { "chord": "${c.exA}", "lyric": "" },
+            { "chord": "${c.exB}", "lyric": "" }
+        ] },
+        { "segments": [ { "chord": "${c.exC}", "lyric": "" } ] }
+      ]
+    }
+  ]
+}
+
+Rules:
+- The piece must contain EXACTLY ${input.targetBars} bars in total across all sections. Use exactly this layout and these section names: ${INSTRUMENTAL_LAYOUTS[input.lengthKey]}. Sections called "Solo" hold the improvised solo, all the others hold the written melody (the "head").
+- ${c.barRule}
+- Every segment has a chord and "lyric": "" (always empty: this is an instrumental). The chord of the first segment of a bar is the chord at the start of the bar; a second segment changes the chord on the second half of the bar.
+- Chord symbols use standard names: a letter A to G, an optional # or b, then an optional quality (m, 7, maj7, m7, sus2, sus4, add9, dim), and optionally a slash bass note.
+- HARMONY IS STRICT. ${c.keyRules}
+- The HEAD needs a progression that is easy to remember, built from clear 4-bar phrases: an A phrase and an answering phrase, repeated with a small change. Change chords about once per bar, sometimes twice, so the melody has room to breathe.
+- Each SOLO section is a loop the soloist can follow: a clear, repeating 4- or 8-bar progression, usually the progression of the head or a close relative of it. Keep the chord changes steady and simple, so the improvisation has a strong harmonic roadmap.
+- The intro and outro are short and sparse (mostly the tonic and one or two chords). Start and end the piece on the tonic chord.
+- Never copy the chords or title of an existing piece.${
+    input.styleReference
+      ? `
+- STYLE DIRECTION: the user wants an instrumental in the spirit of "${input.styleReference}". Use the style brief in the request for feel, groove, chord habits, structure and dynamics. The piece must still be completely ORIGINAL: a new title, a new chord sequence. The KEY / chord rules, the time signature, tempo and length requested below always win over the style brief.`
+      : ""
+  }
+- "key" is the tonic as a short string like "G", "F#" or "Em"${requested ? ` and MUST be exactly "${requested.name}"` : ""}. "tempo" is an integer BPM${input.beatsPerBar === 6 ? " counting dotted-quarter beats (two per 6/8 bar, so typically 50 to 100)" : ""}.
+- The title should be evocative, not just the topic repeated.`;
+
+  const lines = [
+    `Idea / story behind the piece: ${input.topic}`,
+    `Mood: ${input.mood}`,
+    `Genre / style: ${input.genre}`,
+    ...(notes ? [`Genre notes: ${notes}`] : []),
+    `Lead instrument: ${lead}`,
+    `Length: ${input.targetBars} bars (${INSTRUMENTAL_LAYOUTS[input.lengthKey]})`,
+    `Time signature: ${timeSignatureLabel(input.beatsPerBar)}`,
+    `Key: ${input.requestedKey ?? "your choice (whatever suits the mood and the genre)"}`,
+    `Tempo: ${input.requestedTempo ? `${input.requestedTempo} BPM` : "your choice (whatever suits the genre and mood)"}`,
+    ...(input.styleReference
+      ? [
+          `Style prompt (the user's words): ${input.styleReference}`,
+          ...(input.styleBrief
+            ? [`Style brief (musical traits to capture):\n${input.styleBrief}`]
+            : []),
+        ]
+      : []),
+    `Chord style: ${
+      c.rich
+        ? "rich: 7ths, 9ths, sus chords, slash chords, a borrowed chord or two (all still inside the key rules above)"
+        : "simple: mostly triads, an occasional 7th"
+    }`,
+  ];
+
+  return {
+    system,
+    user: `Write the chord chart of the instrumental.\n\n${lines.join("\n")}`,
+  };
+}
+
 /* --------------------------------- parsing --------------------------------- */
 
 function extractJson(raw: string): unknown {
@@ -501,7 +617,11 @@ function cleanLyric(x: unknown): string {
  *   not belong to it is corrected. When omitted, the key is detected from the
  *   chords the model wrote.
  */
-export function parseSongJson(raw: string, requestedKey?: string): ParsedSong {
+export function parseSongJson(
+  raw: string,
+  requestedKey?: string,
+  opts: { instrumental?: boolean } = {},
+): ParsedSong {
   const obj = asRecord(extractJson(raw));
   const rawSections = Array.isArray(obj.sections) ? obj.sections : [];
 
@@ -523,9 +643,9 @@ export function parseSongJson(raw: string, requestedKey?: string): ParsedSong {
         .map((seg) => {
           const r = asRecord(seg);
           const chord = cleanChord(r.chord);
-          return chord
-            ? { chord, lyric: cleanLyric(r.lyric) }
-            : { lyric: cleanLyric(r.lyric) };
+          // an instrumental never has words, whatever the model wrote
+          const lyric = opts.instrumental ? "" : cleanLyric(r.lyric);
+          return chord ? { chord, lyric } : { lyric };
         });
       bars.push({ segments: segments.length ? segments : [{ lyric: "" }] });
       budget -= 1;

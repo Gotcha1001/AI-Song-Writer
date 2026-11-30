@@ -10,6 +10,7 @@ import {
   drums,
   guitarStrumNote,
   handPercNote,
+  leadNote,
   melodyNote,
   pianoNote,
   shakerNote,
@@ -28,6 +29,7 @@ import {
   sampleStatus,
   samplesReady,
   waitForSamples,
+  type SampleKind,
 } from "@/lib/sampleBank";
 import type { ExtraInstrumentKey } from "@/convex/lib/songOptions";
 import { barSyllables, degreeToMidi, type Melody } from "@/lib/melody";
@@ -517,6 +519,18 @@ interface Options {
    * placeholder. Defaults to true.
    */
   melodyReady?: boolean;
+  /**
+   * Instrumental pieces: the lead instrument. `melody` above is then the
+   * written lead melody (the head) and `solo` the improvisation. `voice` is the
+   * sample that plays them, `shift` an octave shift (semitones) that keeps both
+   * tracks in the instrument's range, `ready` is false while they compose.
+   */
+  lead?: {
+    voice: SampleKind;
+    shift: number;
+    solo: Melody | null;
+    ready: boolean;
+  } | null;
 }
 
 interface Queued {
@@ -543,13 +557,22 @@ export function useSongPlayer({
   storedArrangement = null,
   transposeSteps = 0,
   melodyReady = true,
+  lead = null,
 }: Options) {
   const flat = useMemo(() => flattenBars(sections), [sections]);
   // How the piano comps in this genre (reggae off-beat chops, boom-chick, ...).
   const compStyle = useMemo(() => pianoCompFor(genre), [genre]);
   // The genre's sound: drum kit, bass / pad / guitar samples, ambient bed (lib/genreSound.ts).
   const sound = useMemo(() => soundProfileFor(genre), [genre]);
-  const sampleNeeds = useMemo(() => sampleNeedsFor(genre), [genre]);
+  const leadVoice = lead?.voice ?? null;
+  const sampleNeeds = useMemo(() => {
+    const base = sampleNeedsFor(genre);
+    if (!leadVoice) return base;
+    return {
+      ...base,
+      kinds: [...new Set([...(base.kinds ?? []), leadVoice])],
+    };
+  }, [genre, leadVoice]);
   // Rhythm guitar, flute counter-melody and violin harmony (see lib/arrangement.ts).
   // The rules always run; a stored plan, where it is valid, takes over from them.
   const rulesArrangement = useMemo(
@@ -605,6 +628,9 @@ export function useSongPlayer({
   const [pedalOn, setPedalOn] = useState(true);
   const [pianoStyle, setPianoStyle] = useState<PianoStyle>("comp");
   const [singOn, setSingOn] = useState(false);
+  // Instrumentals: the lead melody (head) and the improvised solo, each on its own switch.
+  const [leadOn, setLeadOn] = useState(true);
+  const [soloOn, setSoloOn] = useState(true);
   const [speakOn, setSpeakOn] = useState(false);
   const [voiceURI, setVoiceURI] = useState<string>("");
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -644,6 +670,9 @@ export function useSongPlayer({
     speakOn,
     voiceURI,
     melody,
+    lead,
+    leadOn: leadOn && !!lead?.ready,
+    soloOn: soloOn && !!lead?.ready,
     arrangement,
     dynamics,
     drumPlan,
@@ -818,8 +847,17 @@ export function useSongPlayer({
         const dyn = dynamicsAt(L.dynamics, bar, beat, L.beatsPerBar);
         // who plays in this bar (auto-mix), and a little room under the sung melody
         const mx = L.autoMix ? bandMix(L.drumPlan[bar]) : FULL_MIX;
+        const leadHere =
+          !!L.lead &&
+          ((L.leadOn &&
+            !!L.melody?.bars[bar]?.notes.some((n) => n.deg !== null)) ||
+            (L.soloOn &&
+              !!L.lead.solo?.bars[bar]?.notes.some((n) => n.deg !== null)));
         const singing =
-          L.singOn && !!L.melody?.bars[bar]?.notes.some((n) => n.deg !== null);
+          leadHere ||
+          (!L.lead &&
+            L.singOn &&
+            !!L.melody?.bars[bar]?.notes.some((n) => n.deg !== null));
         const duck = singing ? 0.85 : 1;
         const on = (level: number) => level >= MIX_FLOOR;
         const volM = (x: number, level: number) =>
@@ -1136,9 +1174,34 @@ export function useSongPlayer({
           }
         }
 
+        /* ---- instrumental: lead melody (head) + improvised solo ---- */
+        if (L.lead) {
+          const pulse = compound ? 2 : 4; // sixteenths per scheduler beat
+          const from = beat * pulse;
+          const to = from + pulse;
+          const beatU = compound ? 6 : 4;
+          const tracks: [Melody | null | undefined, boolean, number][] = [
+            [L.melody, L.leadOn, 0.82],
+            [L.lead.solo, L.soloOn, 0.92],
+          ];
+          for (const [track, enabled, base] of tracks) {
+            const tb = track?.bars[bar];
+            if (!enabled || !tb || !track) continue;
+            for (const n of tb.notes) {
+              if (n.deg === null || n.u < from || n.u >= to) continue;
+              const at = when + ((n.u - from) / pulse) * beatSec;
+              // legato: a note nearly fills its length so lines flow
+              const len = (n.d / pulse) * beatSec * 0.97;
+              const midi = degreeToMidi(track.key, n.deg) + L.lead.shift;
+              const vel = base * (n.u % beatU === 0 ? 1 : 0.9);
+              leadNote(session, L.lead.voice, midi, at, len, vel);
+            }
+          }
+        }
+
         /* ---- sung melody ---- */
         const m = L.melody?.bars[bar];
-        if (L.singOn && m && L.melody) {
+        if (!L.lead && L.singOn && m && L.melody) {
           const pulse = compound ? 2 : 4; // sixteenths per scheduler beat
           const from = beat * pulse;
           const to = from + pulse;
@@ -1309,6 +1372,11 @@ export function useSongPlayer({
     setPianoStyle,
     singOn,
     setSingOn,
+    /** Instrumentals: the lead melody (head) and the improvised solo switches. */
+    leadOn,
+    setLeadOn,
+    soloOn,
+    setSoloOn,
     speakOn,
     setSpeakOn,
     voices,

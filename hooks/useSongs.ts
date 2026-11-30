@@ -32,6 +32,7 @@ export function useSongActions() {
   const request = useMutation(api.songs.request);
   const regenerate = useMutation(api.songs.regenerate);
   const regenerateMelody = useMutation(api.songs.regenerateMelody);
+  const regenerateSolo = useMutation(api.songs.regenerateSolo);
   const updateContent = useMutation(api.songs.updateContent);
   const patchMeta = useMutation(api.songs.patchMeta);
   const remove = useMutation(api.songs.remove);
@@ -52,6 +53,8 @@ export function useSongActions() {
         (await run(() => regenerate({ songId }))) !== null,
       regenerateMelody: async (songId: Id<"songs">) =>
         (await run(() => regenerateMelody({ songId }))) !== null,
+      regenerateSolo: async (songId: Id<"songs">) =>
+        (await run(() => regenerateSolo({ songId }))) !== null,
       saveContent: async (args: FunctionArgs<typeof api.songs.updateContent>) =>
         (await run(() => updateContent(args))) !== null,
       rename: async (songId: Id<"songs">, title: string) =>
@@ -61,5 +64,13 @@ export function useSongActions() {
       remove: async (songId: Id<"songs">) =>
         (await run(() => remove({ songId }))) !== null,
     };
-  }, [request, regenerate, regenerateMelody, updateContent, patchMeta, remove]);
+  }, [
+    request,
+    regenerate,
+    regenerateMelody,
+    regenerateSolo,
+    updateContent,
+    patchMeta,
+    remove,
+  ]);
 }

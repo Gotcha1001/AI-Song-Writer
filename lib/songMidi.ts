@@ -47,6 +47,18 @@ export interface SongMidiOptions {
   /** Same BPM the player shows. In 6/8 it counts dotted quarters. */
   bpm: number;
   melody: Melody;
+  /**
+   * Instrumental pieces: the melody track is played by a lead instrument (MIDI
+   * program, e.g. 29 overdriven guitar, 65 alto sax) instead of a synth voice,
+   * and `solo` adds the improvisation as its own track. `shift` is the octave
+   * shift (semitones) the player uses to keep both in the instrument's range.
+   */
+  lead?: {
+    label: string;
+    program: number;
+    shift: number;
+    solo?: Melody | null;
+  };
   /** Add the chord instruments (piano, bass, strings) under the melody. Default true. */
   includeChords?: boolean;
   /**
@@ -251,7 +263,13 @@ function buildParts(o: SongMidiOptions): Part[] {
   const on = (level: number) => level >= MIX_FLOOR;
 
   /* ---- melody (channel 1) ---- */
-  const lead = named("melody", "Melody", 0, 54); // Synth Voice
+  const lead = named(
+    "melody",
+    o.lead ? `${o.lead.label} melody` : "Melody",
+    0,
+    o.lead?.program ?? 54, // Synth Voice unless an instrumental names its lead
+  );
+  const shift = o.lead?.shift ?? 0;
   melody.bars.forEach((bar, bi) => {
     const barStart = bi * barTicks;
     for (const n of bar.notes) {
@@ -259,7 +277,7 @@ function buildParts(o: SongMidiOptions): Part[] {
       const start = barStart + n.u * TICKS_PER_SIXTEENTH;
       // A hair shorter than written so repeated notes are heard separately.
       const len = Math.max(1, n.d * TICKS_PER_SIXTEENTH - 6);
-      const midi = degreeToMidi(melody.key, n.deg);
+      const midi = degreeToMidi(melody.key, n.deg) + shift;
       if (n.text) {
         // A syllable that continues into the next note gets no trailing space.
         lead.events.push(
@@ -273,6 +291,24 @@ function buildParts(o: SongMidiOptions): Part[] {
     }
   });
   const parts: Part[] = [lead];
+  // the improvisation of an instrumental: its own track (channel 11)
+  if (o.lead?.solo) {
+    const solo = named("solo", `${o.lead.label} solo`, 10, o.lead.program);
+    o.lead.solo.bars.forEach((bar, bi) => {
+      const barStart = bi * barTicks;
+      for (const n of bar.notes) {
+        if (n.deg === null) continue;
+        const start = barStart + n.u * TICKS_PER_SIXTEENTH;
+        const len = Math.max(1, n.d * TICKS_PER_SIXTEENTH - 6);
+        const midi = degreeToMidi(o.lead!.solo!.key, n.deg) + shift;
+        solo.events.push(
+          noteOn(start, 10, midi, 100),
+          noteOff(start + len, 10, midi),
+        );
+      }
+    });
+    parts.push(solo);
+  }
   if (!includeChords) return parts;
 
   /* ---- piano (channel 2), bass (3), strings (4) ---- */
