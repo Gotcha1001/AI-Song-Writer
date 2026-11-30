@@ -539,7 +539,7 @@ Rules:
 - Chord symbols use standard names: a letter A to G, an optional # or b, then an optional quality (m, 7, maj7, m7, sus2, sus4, add9, dim), and optionally a slash bass note.
 - HARMONY IS STRICT. ${c.keyRules}
 - The HEAD needs a progression that is easy to remember, built from clear 4-bar phrases: an A phrase and an answering phrase, repeated with a small change. Change chords about once per bar, sometimes twice, so the melody has room to breathe.
-- Each SOLO section is a loop the soloist can follow: a clear, repeating 4- or 8-bar progression, usually the progression of the head or a close relative of it. Keep the chord changes steady and simple, so the improvisation has a strong harmonic roadmap.
+- The SOLO is a second pass over the WHOLE song form: the chords of the Solo section(s) are EXACTLY the chords of the Head, bar for bar (the app copies them in), so the soloist improvises over the same changes the melody was played over. Write the Head as a complete song form (a full set of verse-like and chorus-like phrases that can be played twice) and do not invent a different progression for the solo.
 - The intro and outro are short and sparse (mostly the tonic and one or two chords). Start and end the piece on the tonic chord.
 - Never copy the chords or title of an existing piece.${
     input.styleReference

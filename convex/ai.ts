@@ -11,6 +11,7 @@ import {
   normalizeInstrumentalSections,
   parseLeadJson,
   pickLeadHints,
+  soloMirrorMap,
   type LeadBarSpec,
   type LeadMode,
 } from "./lib/instrumentalPrompt";
@@ -282,6 +283,8 @@ async function composeLeadBars(opts: {
   attempts: number;
   /** Solo only: the first bars of the finished head, so the solo can quote it. */
   motif?: { d: number; deg?: number }[][];
+  /** Solo only: the finished head, one list of notes per bar (by bar index). */
+  head?: (index: number) => { d: number; deg?: number }[] | undefined;
 }): Promise<{
   bars: Map<number, { d: number; deg?: number }[]>;
   lastError: string;
@@ -290,6 +293,17 @@ async function composeLeadBars(opts: {
   const done = new Map<number, { d: number; deg?: number }[]>();
   const hints = pickLeadHints(mode, 2);
   let lastError = "Unknown error";
+
+  // The solo is a second pass over the whole song form: every solo bar sits
+  // over the same chords as a bar of the head, and may embellish its melody.
+  const mirrorOf = mode === "solo" ? soloMirrorMap(specs) : undefined;
+  const mirror = new Map<number, { d: number; deg?: number }[]>();
+  if (mirrorOf && opts.head) {
+    for (const from of new Set(mirrorOf.values())) {
+      const bar = opts.head(from);
+      if (bar) mirror.set(from, bar);
+    }
+  }
 
   for (let attempt = 1; attempt <= opts.attempts; attempt++) {
     const wanted = opts.wanted.filter((i) => !done.has(i));
@@ -310,6 +324,8 @@ async function composeLeadBars(opts: {
         done,
         hints,
         motif: opts.motif,
+        mirror,
+        mirrorOf,
       });
       const raw = await callModel({
         system,
@@ -435,6 +451,7 @@ export const composeLead = internalAction({
         wanted: soloBars,
         attempts: 2,
         motif: motifOf(specs, (i) => head.bars.get(i)),
+        head: (i) => head.bars.get(i),
       });
       solo = r.bars;
       if (solo.size === 0)
@@ -507,6 +524,7 @@ export const composeSolo = internalAction({
       wanted: soloBars,
       attempts: MAX_ATTEMPTS,
       motif: motifOf(specs, (i) => stored[i]),
+      head: (i) => stored[i],
     });
     if (r.bars.size === 0) {
       await fail(`Couldn't improvise (${r.lastError}). Try again.`);

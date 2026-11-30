@@ -436,6 +436,12 @@ export interface LeadTracks {
   head: Melody;
   /** The improvisation: notes in solo sections, rests in head sections. */
   solo: Melody;
+  /**
+   * Both tracks on one staff: the written melody over the head sections and the
+   * improvisation over the solo sections. This is what the melody sheet shows,
+   * so the solo is notated right where it is played.
+   */
+  both: Melody;
   /** True when at least one solo bar came from the built-in writer, not the AI. */
   soloFromRules: boolean;
   /** True when at least one head bar came from the built-in writer, not the AI. */
@@ -469,6 +475,7 @@ export function buildLeadTracks(
 
   const headBars: MelodyBar[] = [];
   const soloBars: MelodyBar[] = [];
+  const bothBars: MelodyBar[] = [];
   let headFromRules = false;
   let soloFromRules = false;
   let prevHead: number | null = null;
@@ -563,11 +570,16 @@ export function buildLeadTracks(
 
     headBars.push({ notes: toNotes(head), chords: spec.chords });
     soloBars.push({ notes: toNotes(solo), chords: spec.chords });
+    bothBars.push({
+      notes: toNotes(spec.kind === "solo" ? solo : head),
+      chords: spec.chords,
+    });
   });
 
   return {
     head: { key: k, beatsPerBar, unitsPerBar: U, bars: headBars },
     solo: { key: k, beatsPerBar, unitsPerBar: U, bars: soloBars },
+    both: { key: k, beatsPerBar, unitsPerBar: U, bars: bothBars },
     headFromRules,
     soloFromRules,
   };
