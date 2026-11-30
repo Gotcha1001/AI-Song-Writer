@@ -28,11 +28,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { LIMITS } from "@/convex/lib/songOptions";
+import { LIMITS, leadInstrumentLabel } from "@/convex/lib/songOptions";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { useSongPlayer } from "@/hooks/useSongPlayer";
 import { useSong, useSongActions } from "@/hooks/useSongs";
 import { useTranspose } from "@/hooks/useTranspose";
+import {
+  buildLeadTracks,
+  leadVoiceFor,
+  octaveShiftFor,
+} from "@/lib/instrumental";
 import { buildMelody } from "@/lib/melody";
 import { formatSongText } from "@/lib/music";
 import { downloadSongPdf } from "@/lib/songPdf";
@@ -55,8 +60,11 @@ export default function SongPage() {
   const t = useTranspose(song?.sections ?? NO_SECTIONS, song?.key ?? "C");
   // True from the moment a new melody is requested until the AI has saved it.
   const [melodyAsking, setMelodyAsking] = useState(false);
+  // True from the moment a new improvisation is requested until it is saved.
+  const [soloAsking, setSoloAsking] = useState(false);
   const composing = melodyAsking || song?.melodyStatus === "composing";
   const arranging = song?.arrangementStatus === "arranging";
+  const soloComposing = soloAsking || song?.soloStatus === "composing";
   // The band is ready only when the melody is final AND (if an arranger run
   // was started) the arrangement has finished or failed. Older songs with no
   // arrangementStatus unlock as soon as the melody is ready.
@@ -67,23 +75,57 @@ export default function SongPage() {
       song?.arrangementStatus === "failed");
   // The tune is composed by the AI from the lyrics + chords and saved on the song.
   // Bars it didn't compose (older songs, edited lyrics) get a built-in fallback.
-  const melody = useMemo(
+  // INSTRUMENTAL pieces have no lyrics: the stored melody is the lead melody
+  // (the head) and `song.solo` the improvisation (see lib/instrumental.ts).
+  const instrumental = song?.instrumental === true;
+  const leadKey = song?.leadInstrument ?? "leadGuitar";
+  const leadLabel = leadInstrumentLabel(leadKey);
+  const tracks = useMemo(
     () =>
-      song && t.sections.length
-        ? buildMelody(
+      song && instrumental && t.sections.length
+        ? buildLeadTracks(
             t.sections,
             t.key,
             song.beatsPerBar,
             song._id,
             song.melody,
-            {
-              genre: song.genre,
-              tempo: song.tempo,
-              language: song.language,
-            },
+            song.solo,
           )
         : null,
-    [song, t.sections, t.key],
+    [song, instrumental, t.sections, t.key],
+  );
+  const melody = useMemo(
+    () =>
+      tracks
+        ? tracks.head
+        : song && t.sections.length
+          ? buildMelody(
+              t.sections,
+              t.key,
+              song.beatsPerBar,
+              song._id,
+              song.melody,
+              {
+                genre: song.genre,
+                tempo: song.tempo,
+                language: song.language,
+              },
+            )
+          : null,
+    [song, tracks, t.sections, t.key],
+  );
+  const lead = useMemo(
+    () =>
+      tracks
+        ? {
+            voice: leadVoiceFor(leadKey, song?.genre),
+            shift: octaveShiftFor([tracks.head, tracks.solo], leadKey),
+            solo: tracks.solo,
+            // the lead can be heard as soon as its melody is in
+            ready: !composing,
+          }
+        : null,
+    [tracks, leadKey, song?.genre, composing],
   );
   const player = useSongPlayer({
     sections: t.sections,
@@ -98,6 +140,7 @@ export default function SongPage() {
     storedArrangement: song?.arrangement ?? null,
     // A view-only transpose moves any stored band plan with the chords.
     transposeSteps: t.steps,
+    lead,
   });
 
   // Remembered per browser.
@@ -106,7 +149,12 @@ export default function SongPage() {
   const [showChords, setShowChords] = usePersistentState("sw:showChords", true);
   const [showLyrics, setShowLyrics] = usePersistentState("sw:showLyrics", true);
   const [viewRaw, setView] = usePersistentState("sw:view", "chart");
-  const view: "chart" | "melody" = viewRaw === "melody" ? "melody" : "chart";
+  const view: "chart" | "melody" | "solo" =
+    viewRaw === "melody"
+      ? "melody"
+      : viewRaw === "solo" && instrumental
+        ? "solo"
+        : "chart";
 
   const [editing, setEditing] = useState<{ si: number; bi: number } | null>(
     null,
@@ -250,6 +298,13 @@ export default function SongPage() {
     showChords,
   });
 
+  /** The improvisation as its own sheet (instrumentals). */
+  const soloSheetOptions = (m: NonNullable<typeof melody>) => ({
+    ...sheetOptions(m),
+    title: `${song.title} (solo)`,
+    subtitle: `${song.genre} · ${leadLabel} improvisation`,
+  });
+
   const downloadSheet = async () => {
     if (!melody) return;
     setSheetBusy(true);
@@ -268,6 +323,25 @@ export default function SongPage() {
     title: song.title,
     bpm: player.bpm,
     melody: m,
+    ...(tracks
+      ? {
+          lead: {
+            label: leadLabel,
+            program:
+              leadKey === "sax"
+                ? 65 // Alto Sax
+                : /metal|industrial/i.test(song.genre)
+                  ? 30 // Distortion Guitar
+                  : /jazz|smooth|soul|r&b|funk|lo-?fi|latin|reggae|country|pop/i.test(
+                        song.genre,
+                      )
+                    ? 27 // Clean Electric Guitar
+                    : 29, // Overdriven Guitar
+            shift: lead?.shift ?? 0,
+            solo: tracks.solo,
+          },
+        }
+      : {}),
     band: {
       arrangement: player.arrangement,
       drumPlan: player.drumPlan,
@@ -299,6 +373,7 @@ export default function SongPage() {
         pdfOptions(),
         sheetOptions(melody),
         midiOptions(melody),
+        tracks ? soloSheetOptions(tracks.solo) : undefined,
       );
     } catch {
       toast.error("Couldn't make the download. Please try again.");
@@ -318,6 +393,13 @@ export default function SongPage() {
     setMelodyAsking(true);
     await actions.regenerateMelody(song._id);
     setMelodyAsking(false);
+  };
+
+  const newSolo = async () => {
+    player.stop();
+    setSoloAsking(true);
+    await actions.regenerateSolo(song._id);
+    setSoloAsking(false);
   };
 
   const editingBar = editing
@@ -388,6 +470,11 @@ export default function SongPage() {
             <Badge variant="outline">Key {t.key}</Badge>
             <Badge variant="outline">{player.bpm} BPM</Badge>
             <Badge variant="outline">{song.beatsPerBar}/4</Badge>
+            {instrumental && (
+              <Badge className="bg-fuchsia-500/20 text-fuchsia-300">
+                Instrumental · {leadLabel}
+              </Badge>
+            )}
             <Badge variant="secondary">{song.genre}</Badge>
             <Badge variant="secondary">{song.mood}</Badge>
             <span className="text-sm text-muted-foreground">
@@ -417,7 +504,11 @@ export default function SongPage() {
       </header>
 
       {song.status === "generating" && (
-        <GeneratingState topic={song.topic} stage="lyrics" />
+        <GeneratingState
+          topic={song.topic}
+          stage="lyrics"
+          instrumental={instrumental}
+        />
       )}
       {song.status === "failed" && (
         <FailedState
@@ -461,20 +552,38 @@ export default function SongPage() {
             busy={retrying}
             onNewMelody={() => void newMelody()}
             melodyBusy={melodyAsking}
+            instrumental={
+              instrumental
+                ? {
+                    leadLabel,
+                    locked: composing,
+                    onNewSolo: () => void newSolo(),
+                    soloBusy: soloComposing,
+                  }
+                : undefined
+            }
           />
 
           {composing ? (
             <div className="space-y-3 print:hidden">
-              <GeneratingState topic={song.topic} stage="melody" />
+              <GeneratingState
+                topic={song.topic}
+                stage="melody"
+                instrumental={instrumental}
+              />
               <p className="rounded-lg border border-cyan-500/25 bg-card px-4 py-3 text-sm text-muted-foreground">
-                What you see and hear now is a placeholder tune. The guitar,
-                flute and violin stay locked until the final melody lands, then
-                the band arranges around it.
+                {instrumental
+                  ? `The AI is composing the ${leadLabel.toLowerCase()} melody and the improvised solo. You can already play the chords; the lead joins in a moment.`
+                  : "What you see and hear now is a placeholder tune. The guitar, flute and violin stay locked until the final melody lands, then the band arranges around it."}
               </p>
             </div>
           ) : arranging ? (
             <div className="space-y-3 print:hidden">
-              <GeneratingState topic={song.topic} stage="band" />
+              <GeneratingState
+                topic={song.topic}
+                stage="band"
+                instrumental={instrumental}
+              />
               <p className="rounded-lg border border-cyan-500/25 bg-card px-4 py-3 text-sm text-muted-foreground">
                 Melody is ready. The band is being arranged around it —
                 instrument toggles unlock in a moment. You can already play with
@@ -488,7 +597,7 @@ export default function SongPage() {
                 Try again
               </Button>
             </p>
-          ) : !song.melodyStatus ? (
+          ) : !song.melodyStatus && !instrumental ? (
             <p className="flex flex-wrap items-center gap-3 rounded-lg border border-cyan-500/25 bg-card px-4 py-3 text-sm text-muted-foreground print:hidden">
               <span>
                 This song&apos;s tune was made by simple rules. Let the AI
@@ -500,7 +609,33 @@ export default function SongPage() {
             </p>
           ) : null}
 
-          {view === "melody" && melody ? (
+          {instrumental && soloComposing && !composing && (
+            <p className="rounded-lg border border-cyan-500/25 bg-card px-4 py-3 text-sm text-muted-foreground print:hidden">
+              Improvising a new solo over the same chords…
+            </p>
+          )}
+          {instrumental && !composing && song.soloStatus === "failed" && (
+            <p className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/40 bg-card px-4 py-3 text-sm print:hidden">
+              <span>
+                {song.soloError ?? "Couldn't improvise."} You can still play the
+                built-in solo.
+              </span>
+              <Button size="sm" onClick={() => void newSolo()}>
+                Try again
+              </Button>
+            </p>
+          )}
+
+          {view === "solo" && tracks ? (
+            <MelodySheet
+              melody={tracks.solo}
+              sections={t.sections}
+              barsPerRow={barsPerRow}
+              showChords={showChords}
+              currentIndex={player.currentIndex}
+              onBarClick={(i) => player.playFrom(i)}
+            />
+          ) : view === "melody" && melody ? (
             <MelodySheet
               melody={melody}
               sections={t.sections}
@@ -514,7 +649,7 @@ export default function SongPage() {
               sections={t.sections}
               barsPerRow={barsPerRow}
               showChords={showChords}
-              showLyrics={showLyrics}
+              showLyrics={showLyrics && !instrumental}
               textScale={textScale}
               currentIndex={player.currentIndex}
               onBarClick={(i) => player.playFrom(i)}
@@ -532,6 +667,7 @@ export default function SongPage() {
           title={`${song.sections[editing.si].name} · bar ${editing.bi + 1}`}
           bar={editingBar}
           saving={saving}
+          chordsOnly={instrumental}
           onSave={(segments) => void saveBar(segments)}
           onClose={() => setEditing(null)}
         />

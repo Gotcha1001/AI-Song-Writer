@@ -3,7 +3,17 @@
 
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";
+import {
+  buildLeadPrompt,
+  buildLeadSpecs,
+  normalizeInstrumentalSections,
+  parseLeadJson,
+  pickLeadHints,
+  type LeadBarSpec,
+  type LeadMode,
+} from "./lib/instrumentalPrompt";
 import {
   buildBarSpecs,
   buildMelodyPrompt,
@@ -93,6 +103,10 @@ export const generateSong = internalAction({
       requestedTempo: song.requestedTempo,
       beatsPerBar: song.beatsPerBar,
       chordStyle: song.chordStyle,
+      // an instrumental is a chord chart only: no lyrics
+      instrumental: song.instrumental
+        ? { lead: song.leadInstrument ?? "leadGuitar" }
+        : undefined,
     });
 
     let lastError = "Unknown error";
@@ -104,7 +118,13 @@ export const generateSong = internalAction({
           label: "song",
           rotate: attempt - 1, // a retry asks a different model first
         });
-        const parsed = parseSongJson(raw, song.requestedKey);
+        const parsed = parseSongJson(raw, song.requestedKey, {
+          instrumental: !!song.instrumental,
+        });
+        // Instrumentals must have their Solo sections (the lead improvises there).
+        const sections = song.instrumental
+          ? normalizeInstrumentalSections(parsed.sections, song.lengthKey)
+          : parsed.sections;
 
         // Saving also starts the melody step (see songs.saveGenerated).
         await ctx.runMutation(internal.songs.saveGenerated, {
@@ -112,7 +132,7 @@ export const generateSong = internalAction({
           title: parsed.title,
           key: parsed.key,
           tempo: song.requestedTempo ?? parsed.tempo,
-          sections: parsed.sections,
+          sections,
         });
         return;
       } catch (e) {
@@ -127,7 +147,9 @@ export const generateSong = internalAction({
       }
     }
 
-    await fail(`Couldn't write the song (${lastError}). Try again.`);
+    await fail(
+      `Couldn't write the ${song.instrumental ? "instrumental" : "song"} (${lastError}). Try again.`,
+    );
   },
 });
 
@@ -239,6 +261,265 @@ export const composeMelody = internalAction({
       songId,
       startedAt,
       melody,
+    });
+  },
+});
+
+/* ------------------------------- instrumental ------------------------------ */
+
+/**
+ * Asks the AI for the notes of some bars of an instrumental (the written head
+ * or the improvised solo). Every bar is checked and tidied (see
+ * lib/instrumentalPrompt.ts); bars that fail are asked for again, up to
+ * `attempts` times. Returns what passed; the rest stays missing and the app
+ * plays its own notes for just those bars.
+ */
+async function composeLeadBars(opts: {
+  mode: LeadMode;
+  song: Doc<"songs">;
+  specs: LeadBarSpec[];
+  wanted: number[];
+  attempts: number;
+  /** Solo only: the first bars of the finished head, so the solo can quote it. */
+  motif?: { d: number; deg?: number }[][];
+}): Promise<{
+  bars: Map<number, { d: number; deg?: number }[]>;
+  lastError: string;
+}> {
+  const { mode, song, specs } = opts;
+  const done = new Map<number, { d: number; deg?: number }[]>();
+  const hints = pickLeadHints(mode, 2);
+  let lastError = "Unknown error";
+
+  for (let attempt = 1; attempt <= opts.attempts; attempt++) {
+    const wanted = opts.wanted.filter((i) => !done.has(i));
+    if (wanted.length === 0) break;
+    try {
+      const { system, user } = buildLeadPrompt({
+        mode,
+        title: song.title,
+        key: song.key,
+        tempo: song.tempo,
+        beatsPerBar: song.beatsPerBar,
+        mood: song.mood,
+        genre: song.genre,
+        styleNote: styleNoteOf(song.styleBrief),
+        lead: song.leadInstrument ?? "leadGuitar",
+        specs,
+        wanted,
+        done,
+        hints,
+        motif: opts.motif,
+      });
+      const raw = await callModel({
+        system,
+        user,
+        temperature: mode === "solo" ? 1 : 0.9,
+        title:
+          mode === "solo"
+            ? "Song Writer improvisation"
+            : "Song Writer lead melody",
+        label: mode === "solo" ? "solo" : "lead",
+        rotate: attempt - 1, // a retry asks a different model first
+        timeoutMs: 70_000,
+        totalTimeoutMs: 100_000,
+      });
+      const got = parseLeadJson(
+        raw,
+        specs,
+        wanted,
+        song.beatsPerBar,
+        song.key,
+        mode,
+        done,
+      );
+      for (const [i, bar] of got) done.set(i, bar);
+      if (got.size < wanted.length) {
+        lastError = `${wanted.length - got.size} bars didn't fit`;
+      }
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e);
+      console.error(
+        `[${mode}] attempt ${attempt}/${opts.attempts} failed:`,
+        lastError,
+      );
+      if (attempt < opts.attempts) {
+        await sleep(e instanceof ModelError ? e.retryAfterMs : 1500);
+      }
+    }
+  }
+  return { bars: done, lastError };
+}
+
+/** The first bars of the head that have notes (the solo may quote them). */
+function motifOf(
+  specs: LeadBarSpec[],
+  head: (index: number) => { d: number; deg?: number }[] | undefined,
+): { d: number; deg?: number }[][] {
+  const out: { d: number; deg?: number }[][] = [];
+  for (const s of specs) {
+    if (s.kind !== "head") continue;
+    const bar = head(s.index);
+    if (bar && bar.some((n) => n.deg !== undefined)) out.push(bar);
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+/**
+ * Second AI step of an INSTRUMENTAL (instead of composeMelody): the lead
+ * melody (the head) over the head sections, then the improvised solo over the
+ * solo sections. The head is required; a failed solo is not fatal (the app
+ * plays a built-in solo for the bars the AI did not give us).
+ */
+export const composeLead = internalAction({
+  args: { songId: v.id("songs"), startedAt: v.number() },
+  handler: async (ctx, { songId, startedAt }): Promise<void> => {
+    const song = await ctx.runQuery(internal.songs.getForGeneration, {
+      songId,
+    });
+    if (
+      !song ||
+      !song.instrumental ||
+      song.status !== "ready" ||
+      song.melodyStatus !== "composing" ||
+      song.melodyStartedAt !== startedAt
+    )
+      return;
+
+    const fail = (error: string) =>
+      ctx.runMutation(internal.songs.markMelodyFailed, {
+        songId,
+        startedAt,
+        error,
+      });
+
+    if (!hasAiKey()) {
+      await fail("The AI isn't configured yet (missing API key).");
+      return;
+    }
+
+    const specs = buildLeadSpecs(song.sections, song.beatsPerBar);
+    const headBars = specs.filter((s) => s.kind === "head").map((s) => s.index);
+    const soloBars = specs.filter((s) => s.kind === "solo").map((s) => s.index);
+    const U = unitsPerBar(song.beatsPerBar);
+
+    if (headBars.length + soloBars.length === 0) {
+      await fail("This piece has no bars to play a melody over.");
+      return;
+    }
+
+    // 1. the head (the written melody)
+    const head = await composeLeadBars({
+      mode: "head",
+      song,
+      specs,
+      wanted: headBars,
+      attempts: MAX_ATTEMPTS,
+    });
+    if (headBars.length > 0 && head.bars.size === 0) {
+      await fail(
+        `Couldn't compose the lead melody (${head.lastError}). Try again.`,
+      );
+      return;
+    }
+
+    // 2. the improvisation (not fatal when it fails)
+    let solo = new Map<number, { d: number; deg?: number }[]>();
+    let soloError: string | undefined;
+    if (soloBars.length > 0) {
+      const r = await composeLeadBars({
+        mode: "solo",
+        song,
+        specs,
+        wanted: soloBars,
+        attempts: 2,
+        motif: motifOf(specs, (i) => head.bars.get(i)),
+      });
+      solo = r.bars;
+      if (solo.size === 0)
+        soloError = `The AI couldn't improvise (${r.lastError}). A built-in solo plays instead.`;
+    }
+
+    // One list per bar, in piece order. Bars that belong to the other track are
+    // one long rest; bars the AI never got right stay [] (the app fills them).
+    const melody = specs.map((sp) =>
+      sp.kind === "head" ? (head.bars.get(sp.index) ?? []) : [{ d: U }],
+    );
+    const soloTrack = specs.map((sp) =>
+      sp.kind === "solo" ? (solo.get(sp.index) ?? []) : [{ d: U }],
+    );
+
+    await ctx.runMutation(internal.songs.saveMelody, {
+      songId,
+      startedAt,
+      melody,
+      solo: soloTrack,
+      soloError,
+    });
+  },
+});
+
+/**
+ * "New improvisation": a different solo over the same chords and the same lead
+ * melody. Only the solo bars change.
+ */
+export const composeSolo = internalAction({
+  args: { songId: v.id("songs"), startedAt: v.number() },
+  handler: async (ctx, { songId, startedAt }): Promise<void> => {
+    const song = await ctx.runQuery(internal.songs.getForGeneration, {
+      songId,
+    });
+    if (
+      !song ||
+      !song.instrumental ||
+      song.status !== "ready" ||
+      song.soloStatus !== "composing" ||
+      song.soloStartedAt !== startedAt
+    )
+      return;
+
+    const fail = (error: string) =>
+      ctx.runMutation(internal.songs.markSoloFailed, {
+        songId,
+        startedAt,
+        error,
+      });
+
+    if (!hasAiKey()) {
+      await fail("The AI isn't configured yet (missing API key).");
+      return;
+    }
+
+    const specs = buildLeadSpecs(song.sections, song.beatsPerBar);
+    const soloBars = specs.filter((s) => s.kind === "solo").map((s) => s.index);
+    if (soloBars.length === 0) {
+      await fail("This piece has no solo section.");
+      return;
+    }
+    const U = unitsPerBar(song.beatsPerBar);
+    const stored = song.melody ?? [];
+
+    const r = await composeLeadBars({
+      mode: "solo",
+      song,
+      specs,
+      wanted: soloBars,
+      attempts: MAX_ATTEMPTS,
+      motif: motifOf(specs, (i) => stored[i]),
+    });
+    if (r.bars.size === 0) {
+      await fail(`Couldn't improvise (${r.lastError}). Try again.`);
+      return;
+    }
+
+    const soloTrack = specs.map((sp) =>
+      sp.kind === "solo" ? (r.bars.get(sp.index) ?? []) : [{ d: U }],
+    );
+    await ctx.runMutation(internal.songs.saveSolo, {
+      songId,
+      startedAt,
+      solo: soloTrack,
     });
   },
 });

@@ -25,6 +25,8 @@ interface BarEditorProps {
   title: string; // e.g. "Verse 1 · bar 3"
   bar: SongBar;
   saving?: boolean;
+  /** Instrumental: only chords are edited, there are no words. */
+  chordsOnly?: boolean;
   onSave: (segments: SongSegment[]) => void;
   onClose: () => void;
 }
@@ -34,6 +36,7 @@ export function BarEditor({
   title,
   bar,
   saving,
+  chordsOnly = false,
   onSave,
   onClose,
 }: BarEditorProps) {
@@ -64,8 +67,9 @@ export function BarEditor({
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
-            Each row is one chord and the words sung from it. End a row with a
-            hyphen if the word carries on in the next row.
+            {chordsOnly
+              ? "Each row is one chord of the bar. The lead melody and solo follow the chords you set here."
+              : "Each row is one chord and the words sung from it. End a row with a hyphen if the word carries on in the next row."}
           </DialogDescription>
         </DialogHeader>
 
@@ -81,14 +85,17 @@ export function BarEditor({
                 className="w-24 font-mono font-bold"
                 maxLength={14}
               />
-              <Input
-                value={row.lyric}
-                onChange={(e) => update(i, { lyric: e.target.value })}
-                placeholder="Lyric (blank = instrumental)"
-                aria-label={`Lyric ${i + 1}`}
-                maxLength={LIMITS.lyricMax}
-                className="flex-1"
-              />
+              {!chordsOnly && (
+                <Input
+                  value={row.lyric}
+                  onChange={(e) => update(i, { lyric: e.target.value })}
+                  placeholder="Lyric (blank = instrumental)"
+                  aria-label={`Lyric ${i + 1}`}
+                  maxLength={LIMITS.lyricMax}
+                  className="flex-1"
+                />
+              )}
+              {chordsOnly && <div className="flex-1" />}
               <Button
                 type="button"
                 variant="ghost"

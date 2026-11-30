@@ -10,15 +10,25 @@ const STAGES = [
   { id: "band", label: "Arranging band" },
 ] as const;
 
+const INSTRUMENTAL_STAGES = [
+  { id: "lyrics", label: "Writing the chord chart" },
+  { id: "melody", label: "Composing lead melody & improvisation" },
+  { id: "band", label: "Arranging band" },
+] as const;
+
 export function GeneratingState({
   topic,
   stage = "lyrics",
+  instrumental = false,
 }: {
+  /** Instrumental piece: no lyrics, the stages are named accordingly. */
+  instrumental?: boolean;
   topic?: string;
   /** Which stage is currently active (for the staged progress UI). */
   stage?: "lyrics" | "melody" | "band";
 }) {
-  const activeIdx = STAGES.findIndex((s) => s.id === stage);
+  const stages = instrumental ? INSTRUMENTAL_STAGES : STAGES;
+  const activeIdx = stages.findIndex((s) => s.id === stage);
 
   return (
     <div
@@ -29,7 +39,9 @@ export function GeneratingState({
       <div className="mb-5 flex items-center gap-3">
         <Loader2 className="size-5 animate-spin text-cyan-500" />
         <div>
-          <p className="font-bold">Writing your song…</p>
+          <p className="font-bold">
+            {instrumental ? "Writing your instrumental…" : "Writing your song…"}
+          </p>
           <p className="text-sm text-muted-foreground">
             {topic
               ? `“${topic.slice(0, 90)}${topic.length > 90 ? "…" : ""}”`
@@ -40,7 +52,7 @@ export function GeneratingState({
 
       {/* Staged progress: Writing lyrics → Composing melody → Arranging band */}
       <ol className="mb-5 space-y-2">
-        {STAGES.map((s, i) => {
+        {stages.map((s, i) => {
           const done = i < activeIdx;
           const current = i === activeIdx;
           return (

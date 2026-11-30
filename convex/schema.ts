@@ -7,10 +7,12 @@ import {
   beatsPerBarValidator,
   chordStyleValidator,
   extraInstrumentsValidator,
+  leadInstrumentValidator,
   lengthKeyValidator,
   melodyStatusValidator,
   melodyValidator,
   sectionsValidator,
+  soloStatusValidator,
 } from "./lib/songValidators";
 
 export default defineSchema({
@@ -89,6 +91,17 @@ export default defineSchema({
     arrangementStatus: v.optional(arrangementStatusValidator),
     arrangementError: v.optional(v.string()),
     arrangementStartedAt: v.optional(v.number()),
+
+    // Instrumental pieces (the "Instrumental" page): no lyrics, only a chord
+    // chart, a lead melody (the head, stored in `melody`) and an improvised
+    // solo played by a lead guitar or a sax.
+    instrumental: v.optional(v.boolean()),
+    leadInstrument: v.optional(leadInstrumentValidator),
+    /** The improvised solo: one list of notes per bar, same format as `melody`. */
+    solo: v.optional(melodyValidator),
+    soloStatus: v.optional(soloStatusValidator),
+    soloError: v.optional(v.string()),
+    soloStartedAt: v.optional(v.number()),
 
     isFavorite: v.boolean(),
     updatedAt: v.number(),

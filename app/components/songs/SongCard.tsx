@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { leadInstrumentLabel } from "@/convex/lib/songOptions";
 import { cn } from "@/lib/utils";
 import type { Id } from "@/convex/_generated/dataModel";
 
@@ -33,6 +34,9 @@ export interface SongSummary {
   isFavorite: boolean;
   barCount: number;
   preview: string;
+  /** Instrumental piece (no lyrics) and who plays the lead. */
+  instrumental?: boolean;
+  leadInstrument?: "leadGuitar" | "sax";
 }
 
 interface SongCardProps {
@@ -74,7 +78,11 @@ export function SongCard({ song, onToggleFavorite, onDelete }: SongCardProps) {
         {song.status === "ready" && (
           <>
             <p className="mb-3 line-clamp-2 min-h-[2.5rem] text-sm italic text-foreground/70">
-              {song.preview ? `“${song.preview}…”` : "Instrumental"}
+              {song.instrumental
+                ? `Instrumental · ${leadInstrumentLabel(song.leadInstrument)}`
+                : song.preview
+                  ? `“${song.preview}…”`
+                  : "Instrumental"}
             </p>
             <div className="flex flex-wrap gap-1.5">
               <Badge variant="outline">{song.key}</Badge>

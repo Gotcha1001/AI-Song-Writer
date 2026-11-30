@@ -25,6 +25,7 @@ import {
   beatsPerBarValidator,
   chordStyleValidator,
   extraInstrumentsValidator,
+  leadInstrumentValidator,
   lengthKeyValidator,
   melodyValidator,
   sectionsValidator,
@@ -91,6 +92,11 @@ async function startGeneration(
     arrangementStatus: undefined,
     arrangementError: undefined,
     arrangementStartedAt: undefined,
+    // a new piece needs a new improvisation too (instrumentals only)
+    solo: undefined,
+    soloStatus: undefined,
+    soloError: undefined,
+    soloStartedAt: undefined,
     updatedAt: Date.now(),
   });
   await ctx.scheduler.runAfter(0, internal.ai.generateSong, { songId });
@@ -136,6 +142,8 @@ export const list = query({
       isFavorite: s.isFavorite,
       barCount: s.sections.reduce((n, sec) => n + sec.bars.length, 0),
       preview: firstLyric(s),
+      instrumental: s.instrumental === true,
+      leadInstrument: s.leadInstrument,
     }));
   },
 });
@@ -170,6 +178,10 @@ export const request = mutation({
     extraInstruments: v.optional(extraInstrumentsValidator),
     /** Free-text style prompt, e.g. "dark industrial like Nine Inch Nails". */
     styleReference: v.optional(v.string()),
+    /** An instrumental piece: no lyrics, a lead melody and an improvised solo. */
+    instrumental: v.optional(v.boolean()),
+    /** Who plays the lead of an instrumental. */
+    leadInstrument: v.optional(leadInstrumentValidator),
   },
   handler: async (ctx, args) => {
     const user = await userOrThrow(ctx);
@@ -238,7 +250,15 @@ export const request = mutation({
       chordStyle: args.chordStyle,
       extraInstruments: extraInstruments.length ? extraInstruments : undefined,
       styleReference,
-      title: "Writing your song…",
+      ...(args.instrumental
+        ? {
+            instrumental: true,
+            leadInstrument: args.leadInstrument ?? ("leadGuitar" as const),
+          }
+        : {}),
+      title: args.instrumental
+        ? "Writing your instrumental…"
+        : "Writing your song…",
       key: key ?? "C",
       tempo: tempo ?? 90,
       sections: [],
@@ -293,7 +313,43 @@ export const regenerateMelody = mutation({
       arrangementStartedAt: undefined,
       updatedAt: startedAt,
     });
-    await ctx.scheduler.runAfter(0, internal.ai.composeMelody, {
+    // An instrumental gets a new lead melody AND a new improvisation.
+    await ctx.scheduler.runAfter(
+      0,
+      song.instrumental ? internal.ai.composeLead : internal.ai.composeMelody,
+      { songId, startedAt },
+    );
+  },
+});
+
+/**
+ * Ask the AI for a different improvised solo over the same chords and the same
+ * lead melody (instrumentals only; also "Try again" after a failed solo).
+ */
+export const regenerateSolo = mutation({
+  args: { songId: v.id("songs") },
+  handler: async (ctx, { songId }) => {
+    const { user, song } = await ownedSong(ctx, songId);
+    if (!song.instrumental)
+      throw new ConvexError("Only instrumentals have an improvisation.");
+    if (song.status !== "ready")
+      throw new ConvexError("Wait for the piece to finish writing.");
+    if (song.melodyStatus === "composing")
+      throw new ConvexError("Wait for the lead melody to finish first.");
+    const busy =
+      song.soloStatus === "composing" &&
+      Date.now() - (song.soloStartedAt ?? 0) < 3 * 60 * 1000;
+    if (busy) throw new ConvexError("Still improvising — give it a moment.");
+
+    await spendGeneration(ctx, user._id, songId);
+    const startedAt = Date.now();
+    await ctx.db.patch(songId, {
+      soloStatus: "composing",
+      soloError: undefined,
+      soloStartedAt: startedAt,
+      updatedAt: startedAt,
+    });
+    await ctx.scheduler.runAfter(0, internal.ai.composeSolo, {
       songId,
       startedAt,
     });
@@ -432,12 +488,19 @@ export const saveGenerated = internalMutation({
       arrangementStatus: undefined,
       arrangementError: undefined,
       arrangementStartedAt: undefined,
+      // an instrumental's improvisation is composed together with its melody
+      solo: undefined,
+      soloStatus: undefined,
+      soloError: undefined,
+      soloStartedAt: undefined,
       updatedAt: startedAt,
     });
-    await ctx.scheduler.runAfter(0, internal.ai.composeMelody, {
-      songId,
-      startedAt,
-    });
+    // vocal songs get a sung melody, instrumentals a lead melody + solo
+    await ctx.scheduler.runAfter(
+      0,
+      song.instrumental ? internal.ai.composeLead : internal.ai.composeMelody,
+      { songId, startedAt },
+    );
   },
 });
 
@@ -446,8 +509,12 @@ export const saveMelody = internalMutation({
     songId: v.id("songs"),
     startedAt: v.number(),
     melody: melodyValidator,
+    /** Instrumentals: the improvised solo, one list of notes per bar. */
+    solo: v.optional(melodyValidator),
+    /** Instrumentals: set when the AI could not improvise (the app plays its own solo). */
+    soloError: v.optional(v.string()),
   },
-  handler: async (ctx, { songId, startedAt, melody }) => {
+  handler: async (ctx, { songId, startedAt, melody, solo, soloError }) => {
     const song = await ctx.db.get(songId);
     // deleted, rewritten, or a newer melody was asked for: drop this result
     if (!song || song.melodyStartedAt !== startedAt) return;
@@ -456,6 +523,14 @@ export const saveMelody = internalMutation({
       melody,
       melodyStatus: "ready",
       melodyError: undefined,
+      ...(solo
+        ? {
+            solo,
+            soloStatus: soloError ? ("failed" as const) : ("ready" as const),
+            soloError: soloError?.slice(0, 300),
+            soloStartedAt: undefined,
+          }
+        : {}),
       // kick off the band arranger as soon as the tune is in
       arrangement: undefined,
       arrangementStatus: "arranging",
@@ -505,6 +580,38 @@ export const saveArrangement = internalMutation({
       arrangement,
       arrangementStatus: "ready",
       arrangementError: undefined,
+      updatedAt: Date.now(),
+    });
+  },
+});
+
+export const saveSolo = internalMutation({
+  args: {
+    songId: v.id("songs"),
+    startedAt: v.number(),
+    solo: melodyValidator,
+  },
+  handler: async (ctx, { songId, startedAt, solo }) => {
+    const song = await ctx.db.get(songId);
+    // deleted, rewritten, or a newer solo was asked for: drop this result
+    if (!song || song.soloStartedAt !== startedAt) return;
+    await ctx.db.patch(songId, {
+      solo,
+      soloStatus: "ready",
+      soloError: undefined,
+      updatedAt: Date.now(),
+    });
+  },
+});
+
+export const markSoloFailed = internalMutation({
+  args: { songId: v.id("songs"), startedAt: v.number(), error: v.string() },
+  handler: async (ctx, { songId, startedAt, error }) => {
+    const song = await ctx.db.get(songId);
+    if (!song || song.soloStartedAt !== startedAt) return;
+    await ctx.db.patch(songId, {
+      soloStatus: "failed",
+      soloError: error.slice(0, 300),
       updatedAt: Date.now(),
     });
   },

@@ -297,3 +297,156 @@ export type ExtraInstrumentKey = (typeof EXTRA_INSTRUMENTS)[number]["key"];
 export const EXTRA_INSTRUMENT_KEYS = EXTRA_INSTRUMENTS.map(
   (i) => i.key,
 ) as ExtraInstrumentKey[];
+
+/* ------------------------------- instrumental ------------------------------ */
+
+/**
+ * The lead voice of an instrumental piece. It plays the written melody (the
+ * "head") and takes the improvised solo. The sound is picked in the player:
+ * lead guitar uses a clean, overdriven or distorted guitar to suit the genre.
+ */
+export const LEAD_INSTRUMENTS = [
+  {
+    key: "leadGuitar",
+    label: "Lead guitar",
+    description:
+      "Singing electric guitar: long sustained notes, pentatonic licks and fast runs",
+  },
+  {
+    key: "sax",
+    label: "Saxophone",
+    description:
+      "Warm, breathy sax: smooth lines, held notes and the odd quick run",
+  },
+] as const;
+
+export type LeadInstrumentKey = (typeof LEAD_INSTRUMENTS)[number]["key"];
+
+export const LEAD_INSTRUMENT_KEYS = LEAD_INSTRUMENTS.map(
+  (i) => i.key,
+) as LeadInstrumentKey[];
+
+export function leadInstrumentLabel(key: string | undefined): string {
+  return LEAD_INSTRUMENTS.find((i) => i.key === key)?.label ?? "Lead";
+}
+
+/** Genres of the instrumental page. Each one also exists in the band engines. */
+export const INSTRUMENTAL_GENRES = [
+  "Rock",
+  "Blues",
+  "Jazz",
+  "Smooth jazz",
+  "Funk",
+  "Soul / R&B",
+  "Pop",
+  "Power ballad",
+  "Hard rock",
+  "Metal",
+  "Latin",
+  "Reggae",
+  "Country",
+  "Lo-fi",
+] as const;
+
+export type InstrumentalGenre = (typeof INSTRUMENTAL_GENRES)[number];
+
+export const INSTRUMENTAL_MOODS = [
+  "Soulful",
+  "Dreamy",
+  "Triumphant",
+  "Melancholy",
+  "Smoky",
+  "Energetic",
+  "Romantic",
+  "Brooding",
+  "Playful",
+  "Epic",
+] as const;
+
+/** Tempo that suits each instrumental genre (the form's slider starts here). */
+export const INSTRUMENTAL_DEFAULT_TEMPO: Record<InstrumentalGenre, number> = {
+  Rock: 112,
+  Blues: 78,
+  Jazz: 120,
+  "Smooth jazz": 92,
+  Funk: 104,
+  "Soul / R&B": 84,
+  Pop: 106,
+  "Power ballad": 68,
+  "Hard rock": 128,
+  Metal: 148,
+  Latin: 110,
+  Reggae: 76,
+  Country: 100,
+  "Lo-fi": 80,
+};
+
+/** Clickable style ideas under the style prompt box, per lead instrument. */
+export const INSTRUMENTAL_STYLE_EXAMPLES: Record<
+  LeadInstrumentKey,
+  readonly string[]
+> = {
+  leadGuitar: [
+    "Soaring, emotional guitar ballad like Gary Moore",
+    "Slow minor blues with a crying guitar",
+    "Dreamy, spacious, cinematic lead like David Gilmour",
+    "Fast, melodic hard rock lead like Joe Satriani",
+  ],
+  sax: [
+    "Smoky late-night smooth jazz sax",
+    "Warm, romantic sax ballad",
+    "Funky sax groove with a punchy head",
+    "Cool, laid-back bossa nova sax",
+  ],
+};
+
+/** Section names that hold the improvised solo (the rest is the written head). */
+export const SOLO_SECTION_RE = /solo|improv/i;
+
+export function isSoloSection(name: string): boolean {
+  return SOLO_SECTION_RE.test(name);
+}
+
+/** Feel, tempo and soloing habits of the instrumental genres, for the prompts. */
+export function instrumentalGenreNotes(genre: string): string | undefined {
+  const g = genre.toLowerCase();
+  if (/smooth/.test(g))
+    return "Smooth jazz: 80-105 BPM, 4/4, warm 7th, 9th and sus chords moving in 2-bar loops (i7 - iv7 - bVII - bIII works), a lyrical, singing head and relaxed, melodic solos that stay close to the chord tones.";
+  if (/jazz/.test(g))
+    return "Jazz: 100-160 BPM, swung feel, ii - V - I movement with 7th and 9th chords, a memorable head, solos that outline the changes with chord tones, chromatic approach notes and rhythmic variety.";
+  if (/blues/.test(g))
+    return "Blues: 65-95 BPM, a minor key is best (i - iv - V or a 12-bar shape), call and response between short phrases, solos built on the minor pentatonic with long held notes and lots of space.";
+  if (/funk/.test(g))
+    return "Funk: 95-115 BPM, 4/4, one- or two-chord vamps built on 7th and 9th chords, a short, punchy, syncopated head, solos that mix rhythmic stabs with quick sixteenth-note runs.";
+  if (/soul|r&b/.test(g))
+    return "Soul / R&B: 70-95 BPM, rich 7th chords, a smooth, vocal-like head with long notes and room to breathe, expressive solos that build.";
+  if (/ballad/.test(g))
+    return "Power ballad: 60-76 BPM, 4/4 or 6/8, big open chords (I - V - vi - IV or minor equivalents), a grand, singing head that climbs to a held high note, an emotional solo that builds to a peak.";
+  if (/hard\s*rock/.test(g))
+    return "Hard rock: 110-140 BPM, 4/4, minor keys, riff-based chords (i - bVII - bVI - bVII), a bold, repeated head and a fiery pentatonic solo with fast runs.";
+  if (/metal/.test(g))
+    return "Metal: 130-170 BPM, 4/4, minor or phrygian, power-chord progressions, an aggressive, repeated head and a fast, shredding solo (sixteenth-note runs, wide intervals) that ends on a long held note.";
+  if (/rock/.test(g))
+    return "Rock: 100-130 BPM, 4/4, simple strong chords (I - bVII - IV or i - bVI - bVII), a catchy, direct head and a solo that builds from sparse to busy.";
+  if (/latin/.test(g))
+    return "Latin: 95-125 BPM, syncopated rhythms, minor chords with 7ths (i7 - iv7 - V7), a rhythmic, dance-like head and a lively, flowing solo.";
+  if (/reggae/.test(g))
+    return "Reggae: 70-85 BPM, 4/4, laid-back, simple two- or three-chord loops, a short, spacious head with off-beat accents and a relaxed solo with lots of air.";
+  if (/country/.test(g))
+    return "Country: 90-120 BPM, 4/4, major keys, I - IV - V - I, a sing-along head and a bright, twangy solo built on the major pentatonic with double stops and quick runs.";
+  if (/lo-?fi/.test(g))
+    return "Lo-fi: 70-90 BPM, mellow 7th and 9th chords in slow loops, a sparse, nostalgic head and a relaxed, hazy solo.";
+  if (/pop/.test(g))
+    return "Pop: 95-120 BPM, 4/4, I - V - vi - IV style loops, a hooky, repeatable head and a melodic solo that mostly sings the chord tones.";
+  return undefined;
+}
+
+/**
+ * The layout of an instrumental piece. The solo sections hold the
+ * improvisation; everything else is the written head.
+ */
+export const INSTRUMENTAL_LAYOUTS: Record<LengthKey, string> = {
+  short: "Head (8 bars) + Solo (8 bars)",
+  standard: "Intro (4), Head (8), Solo 1 (8), Head (8), Outro (4)",
+  full: "Intro (4), Head A (8), Head B (8), Solo 1 (8), Bridge (8), Solo 2 (8), Solo 3 (8), Final Head (8), Outro (4)",
+};

@@ -51,8 +51,8 @@ interface SongControlsProps {
   setShowChords: (b: boolean) => void;
   showLyrics: boolean;
   setShowLyrics: (b: boolean) => void;
-  view: "chart" | "melody";
-  setView: (v: "chart" | "melody") => void;
+  view: "chart" | "melody" | "solo";
+  setView: (v: "chart" | "melody" | "solo") => void;
 
   onCopy: () => void;
   onDownloadPdf: () => void;
@@ -71,6 +71,17 @@ interface SongControlsProps {
   /** Ask the AI for a different melody over the same words. */
   onNewMelody: () => void;
   melodyBusy: boolean;
+  /**
+   * Instrumental piece: no lyrics, a lead melody and an improvised solo played
+   * by `instrumental.leadLabel` (e.g. "Lead guitar", "Saxophone").
+   */
+  instrumental?: {
+    leadLabel: string;
+    /** True while the lead melody / solo are still being composed. */
+    locked: boolean;
+    onNewSolo: () => void;
+    soloBusy: boolean;
+  };
 }
 
 function Group({
@@ -123,6 +134,7 @@ function Toggle({
 export function SongControls(p: SongControlsProps) {
   const { player } = p;
   const transposed = p.steps !== 0;
+  const inst = p.instrumental;
 
   return (
     <div className="grid gap-6 rounded-xl border border-cyan-500/25 bg-card p-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_0.8fr_1fr_1.25fr] print:hidden">
@@ -231,7 +243,30 @@ export function SongControls(p: SongControlsProps) {
         </p>
       </Group>
 
-      <Group title="Extra instruments">
+      <Group title={inst ? "Lead & band" : "Extra instruments"}>
+        {inst && (
+          <>
+            <Toggle
+              id="snd-lead"
+              label={`${inst.leadLabel}: melody`}
+              checked={player.leadOn}
+              onChange={player.setLeadOn}
+              disabled={inst.locked}
+            />
+            <Toggle
+              id="snd-solo"
+              label={`${inst.leadLabel}: improvised solo`}
+              checked={player.soloOn}
+              onChange={player.setSoloOn}
+              disabled={inst.locked}
+            />
+            {inst.locked && (
+              <p className="text-xs text-muted-foreground">
+                Composing the lead melody and solo…
+              </p>
+            )}
+          </>
+        )}
         {player.bandLocked && (
           <p className="text-xs text-muted-foreground">
             Arranging after melody… toggles unlock when the band is ready.
@@ -281,7 +316,7 @@ export function SongControls(p: SongControlsProps) {
         />
       </Group>
 
-      <Group title="Piano & voice">
+      <Group title={inst ? "Piano" : "Piano & voice"}>
         <Toggle
           id="snd-pedal"
           label="Sustain pedal"
@@ -310,19 +345,23 @@ export function SongControls(p: SongControlsProps) {
             ))}
           </div>
         </div>
-        <Toggle
-          id="snd-sing"
-          label="Sing the melody"
-          checked={player.singOn}
-          onChange={player.setSingOn}
-        />
-        <Toggle
-          id="snd-speak"
-          label="Read lyrics aloud"
-          checked={player.speakOn}
-          onChange={player.setSpeakOn}
-        />
-        {player.speakOn && (
+        {!inst && (
+          <>
+            <Toggle
+              id="snd-sing"
+              label="Sing the melody"
+              checked={player.singOn}
+              onChange={player.setSingOn}
+            />
+            <Toggle
+              id="snd-speak"
+              label="Read lyrics aloud"
+              checked={player.speakOn}
+              onChange={player.setSpeakOn}
+            />
+          </>
+        )}
+        {!inst && player.speakOn && (
           <select
             aria-label="Voice"
             value={player.voiceURI}
@@ -337,10 +376,12 @@ export function SongControls(p: SongControlsProps) {
             ))}
           </select>
         )}
-        <p className="text-xs text-muted-foreground">
-          The sung melody is a synth voice. Browsers can&apos;t truly sing, so
-          the reading voice speaks the words in time.
-        </p>
+        {!inst && (
+          <p className="text-xs text-muted-foreground">
+            The sung melody is a synth voice. Browsers can&apos;t truly sing, so
+            the reading voice speaks the words in time.
+          </p>
+        )}
       </Group>
 
       <Group title="Transpose">
@@ -403,8 +444,18 @@ export function SongControls(p: SongControlsProps) {
             aria-pressed={p.view === "melody"}
             onClick={() => p.setView("melody")}
           >
-            <Mic /> Melody sheet
+            <Mic /> {inst ? "Melody sheet" : "Melody sheet"}
           </Button>
+          {inst && (
+            <Button
+              size="xs"
+              variant={p.view === "solo" ? "default" : "outline"}
+              aria-pressed={p.view === "solo"}
+              onClick={() => p.setView("solo")}
+            >
+              <Wand2 /> Solo sheet
+            </Button>
+          )}
         </div>
         <Toggle
           id="v-chords"
@@ -412,12 +463,14 @@ export function SongControls(p: SongControlsProps) {
           checked={p.showChords}
           onChange={p.setShowChords}
         />
-        <Toggle
-          id="v-lyrics"
-          label="Lyrics"
-          checked={p.showLyrics}
-          onChange={p.setShowLyrics}
-        />
+        {!inst && (
+          <Toggle
+            id="v-lyrics"
+            label="Lyrics"
+            checked={p.showLyrics}
+            onChange={p.setShowLyrics}
+          />
+        )}
         <div>
           <p className="mb-1 text-sm">Bars per row</p>
           <div className="flex gap-1">
@@ -450,7 +503,12 @@ export function SongControls(p: SongControlsProps) {
       <Group title="Song">
         <div className="flex flex-col items-stretch gap-2 [&>button]:w-full [&>button]:justify-start">
           <Button size="sm" onClick={p.onDownloadPdf} disabled={p.pdfBusy}>
-            <FileDown /> {p.pdfBusy ? "Making PDF…" : "Lyrics & chords (PDF)"}
+            <FileDown />{" "}
+            {p.pdfBusy
+              ? "Making PDF…"
+              : inst
+                ? "Chord chart (PDF)"
+                : "Lyrics & chords (PDF)"}
           </Button>
           <Button
             size="sm"
@@ -495,8 +553,25 @@ export function SongControls(p: SongControlsProps) {
             onClick={p.onNewMelody}
             disabled={p.melodyBusy}
           >
-            <Wand2 /> {p.melodyBusy ? "Composing…" : "New melody"}
+            <Wand2 />{" "}
+            {p.melodyBusy
+              ? "Composing…"
+              : inst
+                ? "New melody + solo"
+                : "New melody"}
           </Button>
+          {inst && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={inst.onNewSolo}
+              disabled={inst.soloBusy || inst.locked}
+              title="Keep the chords and the lead melody, improvise a different solo"
+            >
+              <Sparkles />{" "}
+              {inst.soloBusy ? "Improvising…" : "New improvisation"}
+            </Button>
+          )}
         </div>
       </Group>
     </div>

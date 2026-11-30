@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useUser } from "@clerk/nextjs";
 import {
+  Guitar,
   Home,
   ListMusic,
   Loader2,
@@ -47,6 +48,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Home", icon: Home },
   { href: "/songs/new", label: "New song", icon: PlusCircle },
   { href: "/songs/new-heavy", label: "Heavy & electronic", icon: Zap },
+  { href: "/songs/new-instrumental", label: "Instrumental", icon: Guitar },
   { href: "/songs", label: "My songs", icon: ListMusic },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
