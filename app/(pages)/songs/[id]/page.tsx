@@ -637,7 +637,7 @@ export default function SongPage() {
             />
           ) : view === "melody" && melody ? (
             <MelodySheet
-              melody={melody}
+              melody={tracks ? tracks.both : melody}
               sections={t.sections}
               barsPerRow={barsPerRow}
               showChords={showChords}

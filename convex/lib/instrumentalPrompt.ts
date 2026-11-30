@@ -80,20 +80,94 @@ const LAYOUT_NAMES: Record<LengthKey, string[]> = {
  * Makes sure the piece really has its solo sections. The AI is asked for an
  * exact layout; when it names its sections differently, the layout names are
  * put back (same number of sections) or, failing that, the middle section
- * becomes the solo. Only names change, never the bars.
+ * becomes the solo. Then the solo sections are laid over the WHOLE song form
+ * (see mirrorSoloChords), so the soloist plays a full chorus over the chords
+ * of the head instead of over a new progression.
  */
-export function normalizeInstrumentalSections<T extends { name: string }>(
-  sections: T[],
-  lengthKey: LengthKey,
-): T[] {
+export function normalizeInstrumentalSections<
+  T extends { name: string; bars: SectionLike["bars"] },
+>(sections: T[], lengthKey: LengthKey): T[] {
   const layout = LAYOUT_NAMES[lengthKey];
+  let named: T[];
   if (sections.length === layout.length) {
-    return sections.map((s, i) => ({ ...s, name: layout[i] }));
+    named = sections.map((s, i) => ({ ...s, name: layout[i] }));
+  } else if (sections.some((s) => isSoloSection(s.name))) {
+    named = sections;
+  } else if (sections.length === 0) {
+    return sections;
+  } else {
+    const at = Math.min(sections.length - 1, Math.floor(sections.length / 2));
+    named = sections.map((s, i) => (i === at ? { ...s, name: "Solo" } : s));
   }
-  if (sections.some((s) => isSoloSection(s.name))) return sections;
-  if (sections.length === 0) return sections;
-  const at = Math.min(sections.length - 1, Math.floor(sections.length / 2));
-  return sections.map((s, i) => (i === at ? { ...s, name: "Solo" } : s));
+  return mirrorSoloChords(named);
+}
+
+/**
+ * The "song form" the soloist plays over: the bars of the Head sections, in
+ * order (Head, or Head A + Head B). When no section is called Head, every
+ * written section except the Intro and the Outro counts.
+ */
+function formBarIndexes(specs: LeadBarSpec[]): number[] {
+  const heads = specs.filter((s) => s.kind === "head");
+  const named = heads.filter((s) => /head/i.test(s.section));
+  const pool = named.length
+    ? named
+    : heads.filter((s) => !/intro|outro/i.test(s.section));
+  return pool.map((s) => s.index);
+}
+
+/**
+ * For every bar of a Solo section, the bar of the head it sits over. The solo
+ * bars, taken in order across all the Solo sections, walk through the song
+ * form and start again at its beginning when they reach the end:
+ *   Head (8) + Solo (8)                     -> Solo = the whole head form
+ *   Head A (8) + Head B (8), Solo 1 / 2 / 3 -> Solo 1 = A, Solo 2 = B, Solo 3 = A
+ */
+export function soloMirrorMap(specs: LeadBarSpec[]): Map<number, number> {
+  const form = formBarIndexes(specs);
+  const out = new Map<number, number>();
+  if (form.length === 0) return out;
+  let n = 0;
+  for (const s of specs) {
+    if (s.kind !== "solo") continue;
+    out.set(s.index, form[n % form.length]);
+    n++;
+  }
+  return out;
+}
+
+/**
+ * Copies the chords of the song form into the Solo sections, so the solo is a
+ * real second pass over the whole form (same changes, new melody) and not a
+ * different progression with no tune over it. Only chords change: the number
+ * of bars and sections stays the same.
+ */
+export function mirrorSoloChords<
+  T extends { name: string; bars: SectionLike["bars"] },
+>(sections: T[]): T[] {
+  const specs = buildLeadSpecs(sections, 4);
+  const map = soloMirrorMap(specs);
+  if (map.size === 0) return sections;
+
+  const flat: SectionLike["bars"] = sections.flatMap((s) => s.bars);
+  let at = 0;
+  return sections.map((section) => {
+    const start = at;
+    at += section.bars.length;
+    if (!isSoloSection(section.name)) return section;
+    return {
+      ...section,
+      bars: section.bars.map((bar, bi) => {
+        const from = map.get(start + bi);
+        const src = from === undefined ? undefined : flat[from];
+        if (!src) return bar;
+        return {
+          ...bar,
+          segments: src.segments.map((seg) => ({ ...seg, lyric: "" })),
+        };
+      }),
+    };
+  });
 }
 
 /** One entry per bar of the piece: its chords and whether it is head or solo. */
@@ -206,6 +280,13 @@ export interface LeadPromptInput {
   hints: string[];
   /** Solo only: the first bars of the finished head, so the solo can quote it. */
   motif?: StoredBar[];
+  /**
+   * Solo only: for each solo bar, the head melody that is written over the same
+   * chords (the solo plays a second pass over the whole song form).
+   */
+  mirror?: Map<number, StoredBar>;
+  /** Solo only: solo bar -> the head bar it sits over (see soloMirrorMap). */
+  mirrorOf?: Map<number, number>;
 }
 
 function formatNotes(bar: StoredBar): string {
@@ -254,6 +335,7 @@ export function buildLeadPrompt(input: LeadPromptInput): {
 5. Shape the contour: each phrase has one high point; the answering phrase may reach higher. The Bridge contrasts (higher and calmer or busier). End the last bar of the piece on 0 (or 7) as a long note.
 6. The Intro is sparse (enter late, or play a quiet fragment of the theme). The Outro slows the theme down and ends on a long tonic.`
     : `HOW TO IMPROVISE THE SOLO:
+0. The solo is a SECOND PASS OVER THE WHOLE SONG FORM: the chords of each solo bar are the chords of the head, bar for bar. For many bars the list shows "head melody here", the theme that was played over the very same chords. Let the theme shine through: in the first four bars of the solo, play an embellished version of it (same shape and landing notes, with added passing notes, a pickup, a fill or a changed rhythm), then take off from it and build. Do not simply copy it, and do not forget it either.
 1. Tell a story in phrases of one or two bars with real rests between them, like breaths. Never play a stream of notes edge to edge for more than two bars in a row.
 2. Start from a simple motif and develop it: repeat it, move it up a step, stretch it, or answer it with its mirror image.
 3. Mix note values: bursts of sixteenth notes, eighth-note lines and long held notes (the "singing" notes). A held note is followed by a burst or a rest.
@@ -322,7 +404,14 @@ Over each chord the list shows its "chord notes" as scale degrees (0-6 are the n
       .join(", ");
     const line = `#${spec.index} [${spec.section}, bar ${spec.barInSection} of ${spec.barsInSection}] chords: ${chords || "same as before"}`;
     const done = input.done.get(spec.index);
-    if (wantedSet.has(spec.index)) listed.push(`WRITE  ${line}`);
+    const srcIndex = input.mirrorOf?.get(spec.index);
+    const theme =
+      !head && srcIndex !== undefined ? input.mirror?.get(srcIndex) : undefined;
+    const themeLine =
+      theme && theme.some((n) => n.deg !== undefined)
+        ? `\n         head melody here: ${formatNotes(theme)}`
+        : "";
+    if (wantedSet.has(spec.index)) listed.push(`WRITE  ${line}${themeLine}`);
     else if (done)
       listed.push(`done   ${line}\n         notes: ${formatNotes(done)}`);
     else listed.push(`skip   ${line}`);

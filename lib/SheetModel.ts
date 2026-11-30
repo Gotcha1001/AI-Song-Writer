@@ -516,7 +516,9 @@ export function layoutSystem(
       bar.notes[0].d >= U;
     const slots = layoutBar(bar.notes, inner / naturalWidth(bar.notes));
     const xAt = (u: number) => {
-      if (wholeRest || !slots.length) return x0 + 10;
+      // a bar of rest only: spread its chords across the bar by time
+      if (wholeRest || !slots.length)
+        return x0 + 10 + (Math.max(0, u) / U) * Math.max(0, w - 24);
       const s =
         slots.find((q) => u >= q.note.u && u < q.note.u + q.note.d) ?? slots[0];
       return x0 + 10 + s.x + ((u - s.note.u) / s.note.d) * s.w * 0.5 + 3;
