@@ -1,0 +1,606 @@
+// app/components/soundtrack/SoundtrackStudio.tsx
+// The "Soundtrack" page: pick a style, shape the arc and the layers, then render
+// a finished audio file (WAV) built entirely from synthesised oscillators and
+// noise. Nothing here uses the song engine, the AI or MIDI: the file is made in
+// your browser, so it costs no credits and the same settings + seed always
+// give the same sound.
+"use client";
+
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AudioWaveform, Dices, Loader2, Sparkles } from "lucide-react";
+import { toast } from "sonner";
+import { SoundtrackPlayer } from "@/app/components/soundtrack/SoundtrackPlayer";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { Slider } from "@/components/ui/slider";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { usePersistentState } from "@/hooks/usePersistentState";
+import { randomSeed } from "@/lib/soundtrackMath";
+import { buildScore, type Score } from "@/lib/soundtrackScore";
+import {
+  ARC_OPTIONS,
+  DURATION_MAX,
+  DURATION_MIN,
+  KEY_NAMES,
+  LAYERS,
+  MODES,
+  MOTIF_VOICES,
+  normalizeSettings,
+  PRESETS,
+  PULSE_STYLES,
+  settingsFromPreset,
+  TEMPO_MAX,
+  TEMPO_MIN,
+  type LayerId,
+  type PresetId,
+  type SoundtrackSettings,
+} from "@/lib/soundtrackTypes";
+import { renderSoundtrack, type RenderResult } from "@/lib/soundtrackEngine";
+import { cn } from "@/lib/utils";
+
+const STORAGE_KEY = "soundtrack.settings.v1";
+
+const fmtTime = (s: number) =>
+  `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+
+function Tile({
+  selected,
+  onClick,
+  children,
+}: {
+  selected: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={selected}
+      className={cn(
+        "rounded-lg border px-3 py-2 text-left text-sm transition",
+        selected
+          ? "border-fuchsia-400 bg-fuchsia-500/15 shadow-[0_0_14px_-4px_var(--accent-400)]"
+          : "border-border hover:border-fuchsia-400/50 hover:bg-fuchsia-500/5",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Field({
+  label,
+  htmlFor,
+  hint,
+  children,
+}: {
+  label: string;
+  htmlFor?: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={htmlFor} className="text-sm font-bold">
+        {label}
+      </Label>
+      {children}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function SliderRow({
+  label,
+  hint,
+  value,
+  onChange,
+  display,
+  min = 0,
+  max = 100,
+  step = 1,
+}: {
+  label: string;
+  hint?: string;
+  value: number;
+  onChange: (v: number) => void;
+  display: string;
+  min?: number;
+  max?: number;
+  step?: number;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-sm font-bold">{label}</span>
+        <span className="font-mono text-xs text-muted-foreground">
+          {display}
+        </span>
+      </div>
+      <Slider
+        value={[value]}
+        min={min}
+        max={max}
+        step={step}
+        onValueChange={([v]) => onChange(v)}
+        aria-label={label}
+      />
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+/** The intensity arc of the piece, as a small chart with the section names. */
+function ArcPreview({ score }: { score: Score }) {
+  const W = 600;
+  const H = 96;
+  const pts: string[] = [];
+  const N = 120;
+  for (let i = 0; i <= N; i++) {
+    const t = (i / N) * score.duration;
+    pts.push(
+      `${((i / N) * W).toFixed(1)},${(H - 16 - score.intensity(t) * (H - 34)).toFixed(1)}`,
+    );
+  }
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-24 w-full rounded-lg border bg-black/20"
+      role="img"
+      aria-label="How the intensity of the piece changes over time"
+    >
+      {score.sections.map((s, i) => {
+        const x0 = (s.start / score.duration) * W;
+        const x1 = (s.end / score.duration) * W;
+        return (
+          <g key={s.name}>
+            {i % 2 === 1 && (
+              <rect
+                x={x0}
+                y={0}
+                width={x1 - x0}
+                height={H}
+                fill="white"
+                opacity={0.035}
+              />
+            )}
+            <line x1={x0} x2={x0} y1={0} y2={H} stroke="white" opacity={0.15} />
+            <text x={x0 + 5} y={12} fontSize={10} fill="white" opacity={0.6}>
+              {s.name}
+            </text>
+          </g>
+        );
+      })}
+      <polyline
+        points={`0,${H - 16} ${pts.join(" ")} ${W},${H - 16}`}
+        fill="var(--accent-400, #d946ef)"
+        fillOpacity={0.18}
+        stroke="var(--accent-400, #d946ef)"
+        strokeWidth={2}
+        strokeLinejoin="round"
+      />
+      <text x={5} y={H - 3} fontSize={10} fill="white" opacity={0.55}>
+        0:00
+      </text>
+      <text
+        x={W - 5}
+        y={H - 3}
+        fontSize={10}
+        fill="white"
+        opacity={0.55}
+        textAnchor="end"
+      >
+        {fmtTime(score.duration)}
+      </text>
+    </svg>
+  );
+}
+
+interface Rendered extends RenderResult {
+  id: number;
+  used: SoundtrackSettings;
+}
+
+export function SoundtrackStudio() {
+  const [raw, setRaw] = usePersistentState(STORAGE_KEY, "");
+  const settings = useMemo<SoundtrackSettings>(() => {
+    try {
+      return normalizeSettings(raw ? JSON.parse(raw) : null);
+    } catch {
+      return normalizeSettings(null);
+    }
+  }, [raw]);
+
+  const [presetId, setPresetId] = useState<PresetId | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState({ f: 0, stage: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [rendered, setRendered] = useState<Rendered | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const update = (patch: Partial<SoundtrackSettings>) =>
+    setRaw(JSON.stringify({ ...settings, ...patch }));
+  const setLayer = (id: LayerId, pct: number) =>
+    update({ layers: { ...settings.layers, [id]: pct / 100 } });
+
+  const applyPreset = (id: PresetId) => {
+    setPresetId(id);
+    setRaw(
+      JSON.stringify(
+        settingsFromPreset(id, {
+          title: settings.title,
+          seed: settings.seed,
+          durationSec: settings.durationSec,
+          sampleRate: settings.sampleRate,
+        }),
+      ),
+    );
+  };
+
+  const score = buildScore(settings);
+  const activeLayers = LAYERS.filter(
+    (l) => settings.layers[l.id] >= 0.01,
+  ).length;
+  const preset = PRESETS.find((p) => p.id === presetId);
+
+  const generate = async (withSeed?: number) => {
+    if (busy) return;
+    if (typeof OfflineAudioContext === "undefined") {
+      setError(
+        "This browser cannot render audio offline. Try a recent Chrome, Edge, Firefox or Safari.",
+      );
+      return;
+    }
+    if (activeLayers === 0) {
+      setError("Turn at least one layer up first.");
+      return;
+    }
+    const used =
+      withSeed === undefined ? settings : { ...settings, seed: withSeed };
+    if (withSeed !== undefined) update({ seed: withSeed });
+    setBusy(true);
+    setError(null);
+    setRendered(null);
+    setProgress({ f: 0, stage: "Starting" });
+    try {
+      const r = await renderSoundtrack(used, (f, stage) => {
+        if (mounted.current) setProgress({ f, stage });
+      });
+      if (!mounted.current) return;
+      setRendered({ ...r, id: Date.now(), used });
+      toast.success("Your soundtrack is ready");
+    } catch (e) {
+      console.error(e);
+      if (mounted.current) {
+        setError(
+          e instanceof Error && /memory|alloc/i.test(e.message)
+            ? "Not enough memory for this length. Try a shorter piece or 44.1 kHz."
+            : "Something went wrong while rendering. Try again, or a shorter length.",
+        );
+      }
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6">
+      <Field
+        label="Start from a style"
+        hint={
+          preset
+            ? `${preset.tag}: ${preset.blurb}`
+            : "Every setting below can be changed afterwards."
+        }
+      >
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {PRESETS.map((p) => (
+            <Tile
+              key={p.id}
+              selected={presetId === p.id}
+              onClick={() => applyPreset(p.id)}
+            >
+              <span className="block font-bold">{p.label}</span>
+              <span className="text-xs text-muted-foreground">{p.tag}</span>
+            </Tile>
+          ))}
+        </div>
+      </Field>
+
+      <div className="grid gap-6 sm:grid-cols-2">
+        <Field label="Title" htmlFor="sc-title" hint="Used for the file name.">
+          <Input
+            id="sc-title"
+            value={settings.title}
+            maxLength={80}
+            onChange={(e) => update({ title: e.target.value })}
+            placeholder="e.g. Reactor core, level 3"
+          />
+        </Field>
+        <Field
+          label="Seed"
+          htmlFor="sc-seed"
+          hint="Same settings + same seed = the identical file."
+        >
+          <div className="flex gap-2">
+            <Input
+              id="sc-seed"
+              inputMode="numeric"
+              value={settings.seed}
+              onChange={(e) => {
+                const n = parseInt(
+                  e.target.value.replace(/\D/g, "") || "0",
+                  10,
+                );
+                update({ seed: Math.min(n, 2_000_000_000) });
+              }}
+              className="font-mono"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              onClick={() => update({ seed: randomSeed() })}
+              aria-label="New random seed"
+              title="New random seed"
+            >
+              <Dices />
+            </Button>
+          </div>
+        </Field>
+      </div>
+
+      <div className="grid gap-6 sm:grid-cols-2">
+        <SliderRow
+          label="Length"
+          value={settings.durationSec}
+          min={DURATION_MIN}
+          max={DURATION_MAX}
+          step={15}
+          onChange={(v) => update({ durationSec: v })}
+          display={fmtTime(settings.durationSec)}
+          hint={
+            settings.durationSec > 240
+              ? "Long pieces take longer to render and use more memory."
+              : "A reverb tail is added after this."
+          }
+        />
+        <SliderRow
+          label="Tempo"
+          value={settings.tempo}
+          min={TEMPO_MIN}
+          max={TEMPO_MAX}
+          onChange={(v) => update({ tempo: v })}
+          display={`${settings.tempo} BPM`}
+          hint="Drives the pulse, the drums and the echoes."
+        />
+      </div>
+
+      <div className="grid gap-6 sm:grid-cols-2">
+        <Field label="Key">
+          <Select
+            value={String(settings.keyRoot)}
+            onValueChange={(v) => update({ keyRoot: Number(v) })}
+          >
+            <SelectTrigger className="w-full" aria-label="Key">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {KEY_NAMES.map((k, i) => (
+                <SelectItem key={k} value={String(i)}>
+                  {k}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field
+          label="Mode"
+          hint={MODES.find((m) => m.id === settings.mode)?.blurb}
+        >
+          <Select
+            value={settings.mode}
+            onValueChange={(v) =>
+              update({ mode: v as SoundtrackSettings["mode"] })
+            }
+          >
+            <SelectTrigger className="w-full" aria-label="Mode">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {MODES.map((m) => (
+                <SelectItem key={m.id} value={m.id}>
+                  {m.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      </div>
+
+      <Field
+        label="Emotional arc"
+        hint="How big the piece is over time. Every layer follows it."
+      >
+        <div className="grid gap-2 sm:grid-cols-2">
+          {ARC_OPTIONS.map((a) => (
+            <Tile
+              key={a.id}
+              selected={settings.arc === a.id}
+              onClick={() => update({ arc: a.id })}
+            >
+              <span className="block font-bold">{a.label}</span>
+              <span className="text-xs text-muted-foreground">{a.blurb}</span>
+            </Tile>
+          ))}
+        </div>
+        <ArcPreview score={score} />
+      </Field>
+
+      <div className="grid gap-6 sm:grid-cols-2">
+        <Field label="Theme voice">
+          <div className="grid gap-2">
+            {MOTIF_VOICES.map((v) => (
+              <Tile
+                key={v.id}
+                selected={settings.motifVoice === v.id}
+                onClick={() => update({ motifVoice: v.id })}
+              >
+                <span className="block font-bold">{v.label}</span>
+                <span className="text-xs text-muted-foreground">{v.blurb}</span>
+              </Tile>
+            ))}
+          </div>
+        </Field>
+        <Field label="Pulse style">
+          <div className="grid gap-2">
+            {PULSE_STYLES.map((v) => (
+              <Tile
+                key={v.id}
+                selected={settings.pulseStyle === v.id}
+                onClick={() => update({ pulseStyle: v.id })}
+              >
+                <span className="block font-bold">{v.label}</span>
+                <span className="text-xs text-muted-foreground">{v.blurb}</span>
+              </Tile>
+            ))}
+          </div>
+        </Field>
+      </div>
+
+      <Field
+        label="Layers"
+        hint="Everything is built from oscillators and noise. Turn a layer to 0 to remove it; the others do not change."
+      >
+        <div className="grid gap-x-6 gap-y-4 rounded-lg border p-4 sm:grid-cols-2">
+          {LAYERS.map((l) => (
+            <SliderRow
+              key={l.id}
+              label={l.label}
+              hint={l.blurb}
+              value={Math.round(settings.layers[l.id] * 100)}
+              onChange={(v) => setLayer(l.id, v)}
+              display={
+                settings.layers[l.id] < 0.01
+                  ? "off"
+                  : `${Math.round(settings.layers[l.id] * 100)}%`
+              }
+            />
+          ))}
+        </div>
+      </Field>
+
+      <Field label="Space and character">
+        <div className="grid gap-x-6 gap-y-4 rounded-lg border p-4 sm:grid-cols-2">
+          <SliderRow
+            label="Space"
+            hint="From a big room to a cathedral."
+            value={Math.round(settings.space * 100)}
+            onChange={(v) => update({ space: v / 100 })}
+            display={`${Math.round(settings.space * 100)}%`}
+          />
+          <SliderRow
+            label="Grit"
+            hint="Tape wobble, hiss, crackle, distortion and bit-crush."
+            value={Math.round(settings.grit * 100)}
+            onChange={(v) => update({ grit: v / 100 })}
+            display={`${Math.round(settings.grit * 100)}%`}
+          />
+          <SliderRow
+            label="Darkness"
+            hint="Rolls off the highs of the whole mix."
+            value={Math.round(settings.darkness * 100)}
+            onChange={(v) => update({ darkness: v / 100 })}
+            display={`${Math.round(settings.darkness * 100)}%`}
+          />
+          <SliderRow
+            label="Motion"
+            hint="How far and how often sounds travel across the stereo field."
+            value={Math.round(settings.motion * 100)}
+            onChange={(v) => update({ motion: v / 100 })}
+            display={`${Math.round(settings.motion * 100)}%`}
+          />
+        </div>
+      </Field>
+
+      <Field
+        label="Sample rate"
+        hint="44.1 kHz suits music and video; 48 kHz suits film and games."
+      >
+        <div className="grid grid-cols-2 gap-2">
+          {([44100, 48000] as const).map((sr) => (
+            <Tile
+              key={sr}
+              selected={settings.sampleRate === sr}
+              onClick={() => update({ sampleRate: sr })}
+            >
+              <span className="block font-mono font-bold">{sr / 1000} kHz</span>
+            </Tile>
+          ))}
+        </div>
+      </Field>
+
+      <div className="space-y-2">
+        <Button
+          size="lg"
+          className="w-full"
+          onClick={() => void generate()}
+          disabled={busy}
+        >
+          {busy ? <Loader2 className="animate-spin" /> : <AudioWaveform />}
+          {busy ? `${progress.stage}…` : "Create my soundtrack"}
+        </Button>
+        {busy && (
+          <div className="space-y-1">
+            <Progress value={Math.round(progress.f * 100)} />
+            <p className="text-xs text-muted-foreground">
+              Synthesising every sound from scratch in your browser. Keep this
+              tab open.
+            </p>
+          </div>
+        )}
+        {!busy && rendered && (
+          <Button
+            variant="outline"
+            className="w-full"
+            onClick={() => void generate(randomSeed())}
+          >
+            <Sparkles />
+            Make a different take (new seed)
+          </Button>
+        )}
+        {error && (
+          <p role="alert" className="text-sm text-red-400">
+            {error}
+          </p>
+        )}
+      </div>
+
+      {rendered && (
+        <SoundtrackPlayer
+          key={rendered.id}
+          buffer={rendered.buffer}
+          sections={rendered.score.sections}
+          title={rendered.used.title || preset?.label || "soundtrack"}
+          seed={rendered.used.seed}
+          renderSeconds={rendered.renderSeconds}
+        />
+      )}
+    </div>
+  );
+}
