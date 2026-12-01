@@ -1,0 +1,1098 @@
+// lib/soundtrackEngine.ts
+// Builds the whole soundtrack as one Web Audio graph and renders it OFFLINE into an
+// AudioBuffer. The preview plays that buffer and the download encodes that same
+// buffer, so what you hear is exactly what you get.
+//
+// Signal flow:
+//
+//   each layer ─► its own bus ─┬─► mix (dry) ─────────────────────────┐
+//                              ├─► reverb send ─► hall (convolver) ───┤
+//                              └─► delay send  ─► ping-pong echo ─────┤
+//                                                                      ▼
+//   tape wow & flutter ─► tone (dark / bright) ─► 28 Hz high-pass ─► glue compressor
+//   ─► soft clip ─► master fade in / out ─► out
+//
+// Every layer has its OWN random generator (seed + layer name), so switching one
+// layer on or off never changes what the others play.
+import {
+  clamp,
+  lerp,
+  makeRng,
+  midiToHz,
+  mod,
+  type Rng,
+} from "@/lib/soundtrackMath";
+import {
+  buildScore,
+  degreeToMidi,
+  type Score,
+  type ScoreChord,
+} from "@/lib/soundtrackScore";
+import {
+  TAIL_SECONDS,
+  type LayerId,
+  type SoundtrackSettings,
+} from "@/lib/soundtrackTypes";
+import {
+  braam,
+  boom,
+  clank,
+  crackleBuffer,
+  crushCurve,
+  feltPiano,
+  filterNode,
+  flyBy,
+  fmBell,
+  gainNode,
+  hallImpulse,
+  noiseBuffer,
+  noiseRiser,
+  noiseSource,
+  noiseSweep,
+  orbit,
+  oscNode,
+  padVoice,
+  panNode,
+  ping,
+  piston,
+  pluck,
+  scrape,
+  shaperNode,
+  shepard,
+  steam,
+  stopAt,
+  sweepParam,
+  taiko,
+  tanhCurve,
+  VOWEL_NAMES,
+  warmLead,
+  whisper,
+  type Ctx,
+  type ScrapeKind,
+} from "@/lib/soundtrackSynth";
+
+export interface RenderResult {
+  buffer: AudioBuffer;
+  score: Score;
+  /** Wall-clock seconds the render took. */
+  renderSeconds: number;
+  /** The gain that was applied to bring the peak to -1 dBFS. */
+  normalizeGain: number;
+}
+
+export type RenderProgress = (fraction: number, stage: string) => void;
+
+/** Slider (0..1) to gain: a gentle taper, so the middle of the slider is about -9 dB. */
+const taper = (v: number) => Math.pow(clamp(v, 0, 1), 1.6);
+
+/**
+ * How loud a sustained layer is for a given intensity: about -10 dB when the piece is
+ * a whisper and full level at the climax. This is what gives the piece its arc.
+ */
+const dyn = (I: number) => 0.3 + 0.7 * Math.pow(clamp(I, 0, 1), 1.2);
+
+/**
+ * Level calibration, in dB, measured from solo renders: with every slider at 100 %
+ * each layer would otherwise peak near 0 dBFS, and they would crush one another.
+ * These bring them to a sensible balance (sustained beds low, hits and the theme up).
+ */
+const CAL_DB: Record<LayerId, number> = {
+  pads: -9,
+  drone: -27,
+  pulse: -15,
+  motif: -22,
+  bells: -18,
+  braams: -16,
+  impacts: -18,
+  risers: -14,
+  scrapes: -17,
+  machinery: -26,
+  movers: -22,
+  whispers: -25,
+  air: -16,
+};
+const cal = (id: LayerId) => Math.pow(10, CAL_DB[id] / 20);
+
+/* ------------------------------------------------------------------------- */
+/*                                the master graph                           */
+/* ------------------------------------------------------------------------- */
+
+interface Master {
+  mixIn: GainNode;
+  revIn: GainNode;
+  dlyIn: GainNode;
+  sendScale: number;
+}
+
+function buildMaster(ctx: Ctx, s: SoundtrackSettings, score: Score): Master {
+  const total = score.totalLength;
+  const mixIn = gainNode(ctx, 1);
+
+  /* ---- reverb: a big dark hall ---- */
+  const revIn = gainNode(ctx, 1);
+  const pre = ctx.createDelay(0.2);
+  pre.delayTime.value = 0.028;
+  const verb = ctx.createConvolver();
+  verb.buffer = hallImpulse(ctx, s.space);
+  const revHp = filterNode(ctx, "highpass", 170, 0.6);
+  const revLp = filterNode(ctx, "lowpass", lerp(7800, 3600, s.darkness), 0.5);
+  const revRet = gainNode(ctx, 0.9);
+  revIn
+    .connect(pre)
+    .connect(revHp)
+    .connect(revLp)
+    .connect(verb)
+    .connect(revRet)
+    .connect(mixIn);
+
+  /* ---- echo: a dark ping-pong, a dotted eighth on the left and a quarter on the right ---- */
+  const dlyIn = gainNode(ctx, 1);
+  const dL = ctx.createDelay(4);
+  const dR = ctx.createDelay(4);
+  dL.delayTime.value = clamp(score.beat * 0.75, 0.15, 1.6);
+  dR.delayTime.value = clamp(score.beat, 0.2, 2);
+  const fbL = filterNode(ctx, "lowpass", 2600, 0.5);
+  const fbR = filterNode(ctx, "lowpass", 2200, 0.5);
+  const fbHp = filterNode(ctx, "highpass", 220, 0.5);
+  dlyIn.connect(fbHp).connect(dL);
+  dL.connect(fbL).connect(gainNode(ctx, 0.5)).connect(dR);
+  dR.connect(fbR).connect(gainNode(ctx, 0.5)).connect(dL);
+  const echoOut = gainNode(ctx, 0.6);
+  dL.connect(panNode(ctx, -0.8)).connect(echoOut);
+  dR.connect(panNode(ctx, 0.8)).connect(echoOut);
+  echoOut.connect(mixIn);
+  echoOut.connect(gainNode(ctx, 0.25)).connect(revIn);
+
+  /* ---- tape: wow and flutter move the pitch of everything a few cents ---- */
+  let afterTape: AudioNode = mixIn;
+  if (s.grit > 0.02) {
+    const wow = ctx.createDelay(0.1);
+    wow.delayTime.value = 0.012;
+    const l1 = oscNode(ctx, "sine", 0.37);
+    const l2 = oscNode(ctx, "sine", 6.2);
+    l1.connect(gainNode(ctx, 0.0024 * s.grit)).connect(wow.delayTime);
+    l2.connect(gainNode(ctx, 0.00011 * s.grit)).connect(wow.delayTime);
+    l1.start(0);
+    l2.start(0);
+    stopAt([l1, l2], total + 0.5);
+    mixIn.connect(wow);
+    afterTape = wow;
+  }
+
+  /* ---- tone, glue, soft clip ---- */
+  const tone = filterNode(
+    ctx,
+    "lowpass",
+    lerp(18000, 3800, Math.pow(s.darkness, 1.2)),
+    0.5,
+  );
+  const hp = filterNode(ctx, "highpass", 28, 0.7);
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -20;
+  comp.knee.value = 20;
+  comp.ratio.value = 2.6;
+  comp.attack.value = 0.03;
+  comp.release.value = 0.45;
+  const clip = shaperNode(ctx, tanhCurve(1.15 + 1.1 * s.grit));
+  const master = gainNode(ctx, 0);
+  afterTape
+    .connect(tone)
+    .connect(hp)
+    .connect(comp)
+    .connect(clip)
+    .connect(master)
+    .connect(ctx.destination);
+
+  // fade in at the start, and out through the reverb tail at the end
+  const fadeIn = Math.min(4, score.duration * 0.06);
+  const fadeOutStart = score.duration + 1;
+  sweepParam(master.gain, 0, fadeIn, (x) => Math.sin((x * Math.PI) / 2), 64);
+  master.gain.setValueAtTime(1, fadeIn + 0.001);
+  sweepParam(
+    master.gain,
+    fadeOutStart,
+    total - fadeOutStart - 0.15,
+    (x) => Math.cos((x * Math.PI) / 2),
+    96,
+  );
+
+  return { mixIn, revIn, dlyIn, sendScale: 0.25 + 1.5 * s.space };
+}
+
+/* ------------------------------------------------------------------------- */
+/*                                  the layers                               */
+/* ------------------------------------------------------------------------- */
+
+interface Env {
+  ctx: Ctx;
+  s: SoundtrackSettings;
+  score: Score;
+  m: Master;
+  /** Seeded random generator that belongs to one layer. */
+  rng(name: string): Rng;
+  /** A new input bus for a layer: its level, and how much goes to reverb / echo. */
+  bus(id: LayerId, o: { rev: number; dly: number; dry?: number }): GainNode;
+  chordAt(t: number): ScoreChord;
+  /** 1.2 (bright) .. 0.55 (dark): scales the filter cutoffs of the tonal layers. */
+  bright: number;
+}
+
+type LayerBuilder = (e: Env) => void;
+
+const total = (e: Env) => e.score.totalLength;
+
+/** Poisson-like event times between `from` and `to`, gap = mean(t) seconds. */
+function eventTimes(
+  rng: Rng,
+  from: number,
+  to: number,
+  gap: (t: number) => number,
+  jitter = 0.5,
+): number[] {
+  const out: number[] = [];
+  let t = from;
+  while (t < to) {
+    out.push(t);
+    const g = gap(t);
+    t += Math.max(0.4, g * (1 - jitter + 2 * jitter * rng.next()));
+  }
+  return out;
+}
+
+/* ---- pads: the string-like swells, with a chorus ---- */
+const buildPads: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const rng = e.rng("pads");
+  const bus = e.bus("pads", { rev: 0.55, dly: 0.05 });
+
+  // ensemble chorus: two slowly moving delays, one hard left and one hard right
+  const input = gainNode(ctx, 1);
+  input.connect(gainNode(ctx, 0.75)).connect(bus);
+  [
+    { time: 0.019, rate: 0.23, pan: -0.85 },
+    { time: 0.027, rate: 0.17, pan: 0.85 },
+  ].forEach((c) => {
+    const d = ctx.createDelay(0.1);
+    d.delayTime.value = c.time;
+    const l = oscNode(ctx, "sine", c.rate);
+    l.connect(gainNode(ctx, 0.0045)).connect(d.delayTime);
+    l.start(0);
+    stopAt([l], total(e));
+    input
+      .connect(d)
+      .connect(panNode(ctx, c.pan))
+      .connect(gainNode(ctx, 0.5))
+      .connect(bus);
+  });
+
+  const centers = [48, 55, 60, 64, 71, 79];
+  const order = [0, 2, 0, 1, 2, 0];
+  const pans = [-0.5, 0.45, -0.15, 0.2, -0.65, 0.6];
+  const nearest = (pc: number, center: number) => {
+    const below = center - mod(center - pc, 12);
+    return center - below <= below + 12 - center ? below : below + 12;
+  };
+  const last = score.chords.length - 1;
+  for (const c of score.chords) {
+    const mid = c.start + c.dur / 2;
+    const I = score.intensity(mid);
+    const isLast = c.index === last;
+    const attack = c.dur * 0.55;
+    const hold = isLast
+      ? Math.max(c.dur, score.duration - c.start)
+      : c.dur * 0.95;
+    const release = isLast ? 4 : c.dur * 0.6 + 1;
+    const voices = I > 0.55 ? 6 : 5;
+    for (let v = 0; v < voices; v++) {
+      const pc = c.pcs[order[v] % c.pcs.length];
+      const topVoice = v === 5;
+      padVoice(
+        ctx,
+        input,
+        {
+          t: c.start,
+          hold,
+          attack,
+          release,
+          midi: nearest(pc, centers[v]),
+          level: 0.085 * dyn(I) * (topVoice ? 0.6 : 1),
+          cutoff: lerp(650, 3800, Math.pow(I, 1.1)) * e.bright,
+          pan: pans[v] * (0.6 + 0.4 * e.s.motion),
+          spread: 8 + 10 * I,
+          vibrato: 5 + 5 * I,
+        },
+        rng,
+      );
+    }
+  }
+};
+
+/* ---- drone: a tonic pedal and a bass that follows the chords ---- */
+const buildDrone: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const T = total(e);
+  const bus = e.bus("drone", { rev: 0.15, dly: 0 });
+  const amp = gainNode(ctx, 0);
+  sweepParam(amp.gain, 0, T, (x) => dyn(score.intensity(x * T)), 512);
+  const dirt = shaperNode(ctx, tanhCurve(1.4 + 2.2 * s.grit));
+  const lp = filterNode(ctx, "lowpass", 170 * e.bright + 60, 0.8);
+  dirt.connect(lp).connect(amp).connect(bus);
+
+  const tonic = 33 + mod(score.tonicPc - 33, 12);
+  const nodes: AudioScheduledSourceNode[] = [];
+  const add = (
+    type: OscillatorType,
+    midi: number,
+    det: number,
+    lv: number,
+    to: AudioNode,
+  ) => {
+    const o = oscNode(ctx, type, midiToHz(midi), det);
+    o.connect(gainNode(ctx, lv)).connect(to);
+    o.start(0);
+    nodes.push(o);
+    return o;
+  };
+  add("sine", tonic, 0, 0.5, amp);
+  add("sine", tonic - 12, 0, 0.32, amp);
+  add("sawtooth", tonic, 0, 0.16, dirt);
+  add("sawtooth", tonic, 5, 0.14, dirt);
+
+  // the bass walks with the chords
+  const bassA = add("sine", score.chords[0].bass, 0, 0.4, amp);
+  const bassB = add("triangle", score.chords[0].bass, 3, 0.18, dirt);
+  for (const c of score.chords) {
+    for (const o of [bassA, bassB]) {
+      if (c.index === 0) continue;
+      o.frequency.setTargetAtTime(midiToHz(c.bass), c.start, 0.6);
+    }
+  }
+  stopAt(nodes, T);
+};
+
+/* ---- pulse: the ostinato ---- */
+const buildPulse: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("pulse");
+  const style = s.pulseStyle;
+  const crushed = style === "sequencer" && s.grit > 0.45;
+  const bus = e.bus("pulse", {
+    rev: 0.25,
+    dly: style === "heartbeat" ? 0.05 : 0.45,
+  });
+  let out: AudioNode = bus;
+  if (crushed) {
+    const c = shaperNode(ctx, crushCurve(6 - Math.round(s.grit * 2)), "none");
+    c.connect(bus);
+    out = c;
+  }
+  const gate = (t: number, from: number, span: number) =>
+    Math.pow(clamp((score.intensity(t) - from) / span, 0, 1), 0.9);
+
+  if (style === "heartbeat") {
+    for (let t = score.beat * 0.5; t < score.duration; t += score.beat) {
+      const I = score.intensity(t);
+      const vel = clamp(0.3 + 0.6 * I, 0, 0.95) * 0.45;
+      taiko(ctx, out, t, vel * 0.9, rng, 0.42);
+      taiko(ctx, out, t + score.beat * 0.28, vel * 0.6, rng, 0.38);
+    }
+    return;
+  }
+
+  const stepLen = style === "sequencer" ? score.beat / 4 : score.beat / 2;
+  const arpPat = rng.pick([
+    [0, 1, 2, 1, 0, 1, 2, 3],
+    [0, 2, 1, 2, 0, 2, 1, 3],
+    [0, 1, 2, 3, 2, 1, 2, 1],
+  ]);
+  const octPat = [0, 0, 12, 0, 0, 12, 7, 12];
+  const seqPat = Array.from({ length: 16 }, () =>
+    rng.chance(0.34) ? null : rng.pick([0, 0, 0, 7, 12, 3, 5]),
+  );
+
+  let step = 0;
+  for (let t = 0; t < score.duration; t += stepLen, step++) {
+    const c = e.chordAt(t);
+    const I = score.intensity(t);
+    const vel = gate(t, style === "sequencer" ? 0.05 : 0.14, 0.55);
+    if (vel < 0.05) continue;
+
+    if (style === "arp") {
+      const tones: number[] = [];
+      for (let m = 46; m <= 86; m++) if (c.pcs.includes(m % 12)) tones.push(m);
+      let base = tones.findIndex((m) => m >= 55);
+      if (base < 0) base = 0;
+      const idx = clamp(base + arpPat[step % 8], 0, tones.length - 1);
+      pluck(ctx, out, {
+        t,
+        midi: tones[idx],
+        vel: vel * (step % 8 === 0 ? 1 : 0.8),
+        dur: score.beat * 0.8,
+        cutoff: 2500 * e.bright * (0.5 + I),
+        pan: ((step * 0.37) % 1) * 0.5 - 0.25,
+      });
+    } else if (style === "octaves") {
+      pluck(ctx, out, {
+        t,
+        midi: c.bass + 12 + octPat[step % 8],
+        vel: vel * (step % 8 === 0 ? 1 : 0.75),
+        dur: score.beat * 0.55,
+        cutoff: 1500 * e.bright * (0.45 + I),
+        wave: "sawtooth",
+      });
+    } else {
+      const off = seqPat[step % 16];
+      if (off === null) continue;
+      const third = c.pcs[1] !== undefined ? mod(c.pcs[1] - c.pcs[0], 12) : 7;
+      const interval = off === 3 ? third : off;
+      pluck(ctx, out, {
+        t,
+        midi: c.bass + 12 + interval,
+        vel: vel * (step % 4 === 0 ? 1 : 0.7),
+        dur: stepLen * 0.9,
+        cutoff: 1900 * e.bright * (0.4 + I),
+        wave: "square",
+        pan: step % 2 ? 0.3 : -0.3,
+      });
+    }
+  }
+};
+
+/* ---- motif: the theme ---- */
+const buildMotif: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("motif");
+  const voice = s.motifVoice;
+  // the voices differ a lot in loudness: the felt piano is the reference
+  const bus = gainNode(
+    ctx,
+    voice === "bell" ? 2.9 : voice === "synth" ? 1.6 : 1,
+  );
+  bus.connect(e.bus("motif", { rev: 0.5, dly: 0.35 }));
+
+  if (voice === "piano") {
+    // a soft root and fifth underneath, at the start of every chord
+    for (const c of score.chords) {
+      const I = score.intensity(c.start);
+      if (I > 0.75) continue;
+      feltPiano(
+        ctx,
+        bus,
+        {
+          t: c.start,
+          midi: c.bass + 12,
+          vel: 0.34 + 0.2 * I,
+          grit: s.grit,
+          pan: -0.2,
+        },
+        rng,
+      );
+      feltPiano(
+        ctx,
+        bus,
+        {
+          t: c.start + 0.04,
+          midi: c.bass + 19,
+          vel: 0.26 + 0.15 * I,
+          grit: s.grit,
+          pan: 0.2,
+        },
+        rng,
+      );
+    }
+  }
+
+  for (const n of score.melody) {
+    const I = score.intensity(n.t);
+    const pan = rng.range(-0.3, 0.3);
+    if (voice === "piano") {
+      feltPiano(
+        ctx,
+        bus,
+        { t: n.t, midi: n.midi, vel: n.vel * 0.9, grit: s.grit, pan },
+        rng,
+      );
+      if (I > 0.62 && rng.chance(0.65)) {
+        feltPiano(
+          ctx,
+          bus,
+          {
+            t: n.t + 0.01,
+            midi: n.midi - 12,
+            vel: n.vel * 0.55,
+            grit: s.grit,
+            pan: -pan,
+          },
+          rng,
+        );
+      }
+    } else if (voice === "bell") {
+      fmBell(ctx, bus, {
+        t: n.t,
+        midi: n.midi,
+        vel: n.vel * 0.9,
+        dur: clamp(2.6 + n.dur * 0.9, 3, 7),
+        ratio: rng.chance(0.5) ? 3.5 : 1.4,
+        pan,
+      });
+    } else {
+      warmLead(ctx, bus, {
+        t: n.t,
+        midi: n.midi - 12,
+        vel: n.vel,
+        dur: Math.max(0.8, n.dur * 0.95),
+        pan: pan * 0.5,
+      });
+    }
+  }
+};
+
+/* ---- bells: sparse glass ---- */
+const buildBells: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const rng = e.rng("bells");
+  const bus = e.bus("bells", { rev: 0.9, dly: 0.7 });
+  const times = eventTimes(
+    rng,
+    rng.range(2, 8),
+    score.duration - 2,
+    (t) => 5 + 8 * score.intensity(t),
+    0.6,
+  );
+  for (const t of times) {
+    const c = e.chordAt(t);
+    const useChord = rng.chance(0.6);
+    let midi: number;
+    if (useChord) {
+      const pc = rng.pick(c.pcs);
+      midi = 84 + mod(pc - 84, 12) + (rng.chance(0.3) ? 12 : 0);
+    } else {
+      midi = degreeToMidi(rng.int(14, 20), score.tonicPc, score.scale);
+      while (midi < 82) midi += 12;
+    }
+    fmBell(ctx, bus, {
+      t,
+      midi: Math.min(midi, 104),
+      vel: rng.range(0.35, 0.75),
+      dur: rng.range(4, 7.5),
+      ratio: rng.pick([3.5, 2.76, 3.5, 1.4]),
+      pan: rng.range(-0.85, 0.85),
+    });
+  }
+};
+
+/* ---- braams: giant brass hits ---- */
+const buildBraams: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const rng = e.rng("braams");
+  const bus = e.bus("braams", { rev: 0.7, dly: 0.08 });
+  let lastT = -99;
+  const hit = (t: number, strength: number) => {
+    if (t - lastT < 5 || t > score.duration - 0.5) return;
+    lastT = t;
+    braam(
+      ctx,
+      bus,
+      { t, midi: e.chordAt(t).bass + 12, dur: rng.range(3.6, 5.6), strength },
+      rng,
+    );
+  };
+  const arrivals = [...score.arrivals].filter((a) => a.strength >= 0.5);
+  for (const a of arrivals) hit(a.t, a.strength);
+  // inside the climax, more of them, on chord changes
+  for (const c of score.chords) {
+    const I = score.intensity(c.start);
+    if (I >= 0.85 && rng.chance(0.55)) hit(c.start, I * 0.85);
+  }
+};
+
+/* ---- impacts: booms, taiko and drum rolls ---- */
+const buildImpacts: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const rng = e.rng("impacts");
+  const bus = e.bus("impacts", { rev: 0.5, dly: 0.12 });
+
+  for (const a of score.arrivals) {
+    if (a.strength >= 0.5 && a.t < score.duration)
+      boom(ctx, bus, a.t, clamp(a.strength, 0.5, 1), rng);
+    // a drum roll that speeds up and swells into the arrival
+    if (a.strength >= 0.7) {
+      const span = Math.min(4.2, a.t);
+      let t = a.t - span;
+      while (t < a.t - 0.05) {
+        const u = (t - (a.t - span)) / span;
+        taiko(ctx, bus, t, 0.14 + 0.62 * u * u, rng, 0.85 + 0.2 * u);
+        t += lerp(e.score.beat / 2, e.score.beat / 6, u);
+      }
+    }
+  }
+  // taiko on the bar lines once the music is big enough
+  for (let b = 0; b < score.duration; b += score.bar) {
+    const I = score.intensity(b);
+    if (I < 0.5) continue;
+    taiko(ctx, bus, b, 0.4 + 0.45 * I, rng, 1);
+    if (I >= 0.72) {
+      taiko(ctx, bus, b + score.beat * 1.5, 0.35 + 0.3 * I, rng, 0.9);
+      taiko(ctx, bus, b + score.beat * 2.5, 0.32 + 0.3 * I, rng, 1.1);
+      if (rng.chance(0.5))
+        taiko(ctx, bus, b + score.beat * 3.5, 0.3 * I, rng, 0.8);
+    }
+  }
+};
+
+/* ---- risers: tension that never resolves, until the arrival ---- */
+const buildRisers: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const rng = e.rng("risers");
+  const bus = e.bus("risers", { rev: 0.55, dly: 0.05 });
+  const f0 = 55 * Math.pow(2, mod(score.tonicPc - 9, 12) / 12);
+  for (const r of score.rises) {
+    const dur = Math.min(r.end - r.start, 30);
+    if (dur < 4) continue;
+    const t = r.end - dur;
+    shepard(ctx, bus, { t, dur, f0, level: 0.085 * r.to, pan: 0 }, rng);
+    noiseRiser(
+      ctx,
+      bus,
+      {
+        t: r.end - Math.min(dur, 12),
+        dur: Math.min(dur, 12),
+        level: 0.14 * r.to,
+        pan: rng.range(-0.3, 0.3),
+      },
+      rng,
+    );
+  }
+};
+
+/* ---- scrapes: metal being dragged and bowed ---- */
+const buildScrapes: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("scrapes");
+  const bus = e.bus("scrapes", { rev: 0.55, dly: 0.12 });
+  let t = rng.range(3, 9);
+  while (t < score.duration - 4) {
+    const I = score.intensity(t);
+    const kind: ScrapeKind = rng.weighted<ScrapeKind>(
+      ["drag", "grind", "screech"],
+      [0.4, 0.3, 0.3],
+    );
+    const dur = rng.range(2.5, 8) * (kind === "screech" ? 0.65 : 1);
+    const f0 =
+      kind === "drag"
+        ? rng.range(70, 190)
+        : kind === "screech"
+          ? rng.range(500, 1100)
+          : rng.range(160, 520);
+    const reach = 0.45 + 0.55 * s.motion;
+    scrape(
+      ctx,
+      bus,
+      {
+        t,
+        dur,
+        kind,
+        f0,
+        pan0: rng.range(-1, 1) * reach,
+        pan1: rng.range(-1, 1) * reach,
+        level: 0.55 * (0.5 + 0.8 * I),
+      },
+      rng,
+    );
+    t += dur * 0.4 + rng.range(5, 16) * (1.35 - I);
+  }
+};
+
+/* ---- machinery: hum, pistons, steam, clanks and pings ---- */
+const buildMachinery: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const T = total(e);
+  const rng = e.rng("machinery");
+  const bus = e.bus("machinery", { rev: 0.4, dly: 0.12 });
+  const pingBus = e.bus("machinery", { rev: 0.6, dly: 0.8 });
+
+  // mains hum: 50 Hz with a few harmonics, wobbling very slowly
+  const hum = gainNode(ctx, 0.05);
+  const humLfo = oscNode(ctx, "sine", 0.07);
+  humLfo.connect(gainNode(ctx, 0.02)).connect(hum.gain);
+  const humLp = filterNode(ctx, "lowpass", 420, 0.7);
+  humLp.connect(hum).connect(bus);
+  const nodes: AudioScheduledSourceNode[] = [humLfo];
+  for (const [type, hz, lv] of [
+    ["sawtooth", 50, 0.5],
+    ["sine", 100, 0.4],
+    ["sine", 150, 0.22],
+    ["sine", 250, 0.08],
+  ] as Array<[OscillatorType, number, number]>) {
+    const o = oscNode(ctx, type, hz);
+    o.connect(gainNode(ctx, lv)).connect(humLp);
+    o.start(0);
+    nodes.push(o);
+  }
+  humLfo.start(0);
+  stopAt(nodes, T);
+
+  for (const t of eventTimes(
+    rng,
+    rng.range(2, 6),
+    score.duration - 1,
+    () => 6.5,
+    0.6,
+  )) {
+    piston(
+      ctx,
+      bus,
+      { t, level: rng.range(0.35, 0.7), pan: rng.range(-0.8, 0.8) },
+      rng,
+    );
+  }
+  for (const t of eventTimes(
+    rng,
+    rng.range(6, 14),
+    score.duration - 2,
+    () => 20,
+    0.5,
+  )) {
+    steam(
+      ctx,
+      bus,
+      {
+        t,
+        dur: rng.range(0.8, 2.4),
+        level: rng.range(0.05, 0.11),
+        pan: rng.range(-0.9, 0.9),
+      },
+      rng,
+    );
+  }
+  for (const t of eventTimes(
+    rng,
+    rng.range(4, 10),
+    score.duration - 2,
+    () => 9,
+    0.55,
+  )) {
+    const c = e.chordAt(t);
+    clank(ctx, bus, {
+      t,
+      hz: midiToHz(c.bass + 24 + rng.pick([0, 7, 12])),
+      level: rng.range(0.14, 0.3),
+      pan: rng.range(-0.8, 0.8),
+      ring: rng.range(1.4, 3.2),
+    });
+  }
+  for (const t of eventTimes(
+    rng,
+    rng.range(8, 16),
+    score.duration - 2,
+    () => 15,
+    0.5,
+  )) {
+    const midi = degreeToMidi(rng.int(14, 21), score.tonicPc, score.scale);
+    ping(ctx, pingBus, {
+      t,
+      hz: midiToHz(midi < 84 ? midi + 12 : midi),
+      level: rng.range(0.07, 0.14),
+      pan: rng.range(-0.7, 0.7),
+    });
+  }
+};
+
+/* ---- movers: sounds that travel ---- */
+const buildMovers: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("movers");
+  const near = e.bus("movers", { rev: 0.45, dly: 0.1 });
+  const far = e.bus("movers", { rev: 1, dly: 0.2, dry: 0 });
+  const reach = 0.5 + 0.5 * s.motion;
+  let t = rng.range(5, 12);
+  while (t < score.duration - 5) {
+    const I = score.intensity(t);
+    const c = e.chordAt(t);
+    const kind = rng.weighted(["flyby", "orbit", "sweep"], [0.45, 0.3, 0.25]);
+    const dir = rng.chance(0.5) ? 1 : -1;
+    let dur: number;
+    if (kind === "flyby") {
+      dur = rng.range(6, 13);
+      flyBy(
+        ctx,
+        near,
+        far,
+        {
+          t,
+          dur,
+          hz: midiToHz(c.bass + rng.pick([0, 12, 7])),
+          pan0: -dir * reach,
+          pan1: dir * reach,
+          level: 0.7 * (0.45 + 0.7 * I),
+        },
+        rng,
+      );
+    } else if (kind === "orbit") {
+      dur = rng.range(10, 22);
+      let midi = 36 + mod(rng.pick(c.pcs) - 36, 12);
+      if (midi < 40) midi += 12;
+      orbit(
+        ctx,
+        near,
+        {
+          t,
+          dur,
+          midi,
+          level: 0.14 * (0.5 + 0.7 * I),
+          rate: rng.range(0.07, 0.24),
+          width: 0.35 + 0.6 * s.motion,
+        },
+        rng,
+      );
+    } else {
+      dur = rng.range(3.5, 8);
+      const up = rng.chance(0.55);
+      noiseSweep(
+        ctx,
+        near,
+        {
+          t,
+          dur,
+          from: up ? 200 : 4200,
+          to: up ? 4200 : 200,
+          level: 0.2 * (0.5 + 0.7 * I),
+          pan0: -dir * reach,
+          pan1: dir * reach,
+        },
+        rng,
+      );
+    }
+    t += dur * 0.5 + rng.range(8, 20) / (0.4 + s.motion * 1.2);
+  }
+};
+
+/* ---- whispers: breathy alien voices ---- */
+const buildWhispers: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const rng = e.rng("whispers");
+  const bus = e.bus("whispers", { rev: 0.9, dly: 0.25 });
+  let t = rng.range(7, 16);
+  while (t < score.duration - 6) {
+    const dur = rng.range(5, 10);
+    const c = e.chordAt(t);
+    let midi = 46 + mod(rng.pick(c.pcs) - 46, 12);
+    if (midi > 58) midi -= 12;
+    const from = rng.pick(VOWEL_NAMES);
+    let to = rng.pick(VOWEL_NAMES);
+    if (to === from)
+      to = VOWEL_NAMES[(VOWEL_NAMES.indexOf(from) + 2) % VOWEL_NAMES.length];
+    whisper(
+      ctx,
+      bus,
+      {
+        t,
+        dur,
+        midi,
+        level: 0.45 * (0.6 + 0.6 * score.intensity(t)),
+        from,
+        to,
+        pan0: rng.range(-0.9, 0.9),
+        pan1: rng.range(-0.9, 0.9),
+      },
+      rng,
+    );
+    t += dur * 0.6 + rng.range(10, 26);
+  }
+};
+
+/* ---- air: wind, rumble, hiss, crackle ---- */
+const buildAir: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const T = total(e);
+  const rng = e.rng("air");
+  const bus = e.bus("air", { rev: 0.25, dly: 0 });
+
+  const walk = (n: number, lo: number, hi: number) => {
+    const v = new Float32Array(n);
+    let x = rng.next();
+    for (let i = 0; i < n; i++) {
+      x = clamp(x + (rng.next() - 0.5) * 0.35, 0, 1);
+      v[i] = lerp(lo, hi, x);
+    }
+    return v;
+  };
+  const points = clamp(Math.floor(T / 0.8), 16, 512);
+
+  // wind: two decorrelated noise sources, one in each ear
+  for (const side of [-1, 1]) {
+    const nz = noiseSource(ctx, "pink", 0, T, rng);
+    const bp = filterNode(ctx, "bandpass", 900, 0.9);
+    const freq = walk(points, 260, 2300);
+    bp.frequency.setValueCurveAtTime(freq, 0, T);
+    const g = gainNode(ctx, 0);
+    const swell = walk(points, 0.25, 1);
+    const curve = new Float32Array(points);
+    for (let i = 0; i < points; i++)
+      curve[i] = 0.1 * swell[i] * dyn(score.intensity((i / (points - 1)) * T));
+    g.gain.setValueCurveAtTime(curve, 0, T);
+    nz.connect(bp)
+      .connect(g)
+      .connect(panNode(ctx, side * 0.7))
+      .connect(bus);
+  }
+
+  // rumble: brown noise, low-passed, like a big machine in the next room
+  {
+    const nz = noiseSource(ctx, "brown", 0, T, rng);
+    const lp = filterNode(ctx, "lowpass", 110, 0.9);
+    const g = gainNode(ctx, 0);
+    sweepParam(g.gain, 0, T, (x) => 0.32 * dyn(score.intensity(x * T)), 512);
+    nz.connect(lp).connect(g).connect(bus);
+  }
+  // tape hiss
+  if (s.grit > 0.05) {
+    const nz = noiseSource(ctx, "white", 0, T, rng);
+    const hp = filterNode(ctx, "highpass", 6500, 0.7);
+    nz.connect(hp)
+      .connect(gainNode(ctx, 0.007 + 0.014 * s.grit))
+      .connect(bus);
+  }
+  // crackle
+  if (s.grit > 0.15) {
+    const cs = ctx.createBufferSource();
+    cs.buffer = crackleBuffer(ctx);
+    cs.loop = true;
+    cs.start(0, rng.range(0, 6));
+    cs.stop(T);
+    const hp = filterNode(ctx, "highpass", 1400, 0.7);
+    cs.connect(hp)
+      .connect(gainNode(ctx, 0.14 * s.grit))
+      .connect(bus);
+  }
+  // keep a reference so the noise buffer cache is warm for the first use
+  noiseBuffer(ctx, "white");
+};
+
+const BUILDERS: Record<LayerId, LayerBuilder> = {
+  pads: buildPads,
+  drone: buildDrone,
+  pulse: buildPulse,
+  motif: buildMotif,
+  bells: buildBells,
+  braams: buildBraams,
+  impacts: buildImpacts,
+  risers: buildRisers,
+  scrapes: buildScrapes,
+  machinery: buildMachinery,
+  movers: buildMovers,
+  whispers: buildWhispers,
+  air: buildAir,
+};
+
+/** Build the whole graph on `ctx`. `solo` renders one layer on its own (for testing / stems). */
+export function buildGraph(
+  ctx: Ctx,
+  s: SoundtrackSettings,
+  score: Score,
+  solo?: LayerId,
+): void {
+  const m = buildMaster(ctx, s, score);
+  const env: Env = {
+    ctx,
+    s,
+    score,
+    m,
+    rng: (name) => makeRng(`${s.seed}:${name}`),
+    bus: (id, o) => {
+      const inp = gainNode(ctx, taper(s.layers[id]) * cal(id));
+      const dry = o.dry ?? 1;
+      if (dry > 0) inp.connect(gainNode(ctx, dry)).connect(m.mixIn);
+      if (o.rev > 0)
+        inp.connect(gainNode(ctx, o.rev * m.sendScale)).connect(m.revIn);
+      if (o.dly > 0) inp.connect(gainNode(ctx, o.dly)).connect(m.dlyIn);
+      return inp;
+    },
+    chordAt: (t) =>
+      score.chords[
+        clamp(Math.floor(t / score.chords[0].dur), 0, score.chords.length - 1)
+      ],
+    bright: lerp(1.2, 0.55, s.darkness),
+  };
+  for (const id of Object.keys(BUILDERS) as LayerId[]) {
+    if (solo ? id !== solo : s.layers[id] < 0.01) continue;
+    BUILDERS[id](env);
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/*                                  rendering                                */
+/* ------------------------------------------------------------------------- */
+
+const nextFrame = () => new Promise<void>((r) => setTimeout(r, 30));
+
+/** Scale the buffer so its peak sits at -1 dBFS, and clean up any NaN. Returns the gain. */
+export function normalizeBuffer(
+  buffer: AudioBuffer,
+  targetPeak = 0.891,
+): number {
+  let peak = 0;
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const d = buffer.getChannelData(ch);
+    for (let i = 0; i < d.length; i++) {
+      const v = d[i];
+      if (!Number.isFinite(v)) d[i] = 0;
+      else if (Math.abs(v) > peak) peak = Math.abs(v);
+    }
+  }
+  if (peak < 1e-6) return 1;
+  const g = clamp(targetPeak / peak, 0.05, 60);
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const d = buffer.getChannelData(ch);
+    for (let i = 0; i < d.length; i++) d[i] *= g;
+  }
+  return g;
+}
+
+export async function renderSoundtrack(
+  settings: SoundtrackSettings,
+  onProgress?: RenderProgress,
+  solo?: LayerId,
+): Promise<RenderResult> {
+  const started = Date.now();
+  onProgress?.(0.02, "Composing");
+  const score = buildScore(settings);
+  const sr = settings.sampleRate;
+  const length = Math.ceil((score.duration + TAIL_SECONDS) * sr);
+  const ctx = new OfflineAudioContext(2, length, sr);
+
+  await nextFrame(); // let the UI paint before the heavy synchronous part
+  onProgress?.(0.06, "Building the sound");
+  buildGraph(ctx, settings, score, solo);
+
+  await nextFrame();
+  onProgress?.(0.12, "Rendering");
+  try {
+    const steps = 24;
+    const quantum = 128;
+    for (let i = 1; i < steps; i++) {
+      const frame = Math.floor((length * i) / steps / quantum) * quantum;
+      if (frame <= 0 || frame >= length) continue;
+      ctx
+        .suspend(frame / sr)
+        .then(() => {
+          onProgress?.(0.12 + 0.8 * (i / steps), "Rendering");
+          return ctx.resume();
+        })
+        .catch(() => undefined);
+    }
+  } catch {
+    /* progress reporting is optional: some browsers cannot suspend an offline context */
+  }
+  const buffer = await ctx.startRendering();
+  onProgress?.(0.94, "Mastering");
+  await nextFrame();
+  const normalizeGain = normalizeBuffer(buffer);
+  onProgress?.(1, "Done");
+  return {
+    buffer,
+    score,
+    renderSeconds: (Date.now() - started) / 1000,
+    normalizeGain,
+  };
+}

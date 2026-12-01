@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useUser } from "@clerk/nextjs";
 import {
+  AudioWaveform,
   Guitar,
   Home,
   ListMusic,
@@ -49,6 +50,7 @@ const NAV_ITEMS = [
   { href: "/songs/new", label: "New song", icon: PlusCircle },
   { href: "/songs/new-heavy", label: "Heavy & electronic", icon: Zap },
   { href: "/songs/new-instrumental", label: "Instrumental", icon: Guitar },
+  { href: "/soundtrack", label: "Soundtrack", icon: AudioWaveform },
   { href: "/songs", label: "My songs", icon: ListMusic },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
