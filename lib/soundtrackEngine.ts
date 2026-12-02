@@ -22,6 +22,7 @@ import {
   mod,
   type Rng,
 } from "@/lib/soundtrackMath";
+import { buildBeat } from "@/lib/soundtrackBeat";
 import {
   buildScore,
   degreeToMidi,
@@ -1018,6 +1019,8 @@ export function buildGraph(
     if (solo ? id !== solo : s.layers[id] < 0.01) continue;
     BUILDERS[id](env);
   }
+  // the optional play-along drum beat: with it off, nothing is added to the graph
+  if (s.beat && !solo) buildBeat(ctx, s, score, m);
 }
 
 /* ------------------------------------------------------------------------- */

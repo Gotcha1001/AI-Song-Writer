@@ -9,7 +9,8 @@ import { Download, Loader2, Pause, Play, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
-import type { ScoreSection } from "@/lib/soundtrackScore";
+import { ChordBars } from "@/app/components/soundtrack/ChordBars";
+import type { Score, ScoreSection } from "@/lib/soundtrackScore";
 import { wavBlob, wavByteLength, type WavBits } from "@/lib/wav";
 
 interface Props {
@@ -19,6 +20,14 @@ interface Props {
   title: string;
   seed: number;
   renderSeconds: number;
+  /**
+   * Optional play-along chord chart: shown only when `showChords` is on and a score is
+   * given. Otherwise the player is exactly what it was.
+   */
+  score?: Score;
+  showChords?: boolean;
+  /** e.g. "Industrial beat: Piston", shown in the header when the beat is in the file. */
+  beatLabel?: string;
 }
 
 const fmtTime = (s: number) => {
@@ -71,6 +80,9 @@ export function SoundtrackPlayer({
   title,
   seed,
   renderSeconds,
+  score,
+  showChords = false,
+  beatLabel,
 }: Props) {
   const duration = buffer.duration;
   const peaks = useMemo(() => computePeaks(buffer, 1200), [buffer]);
@@ -348,6 +360,7 @@ export function SoundtrackPlayer({
           <p className="text-xs text-muted-foreground">
             {fmtTime(duration)} · {(sr / 1000).toFixed(1)} kHz stereo · rendered
             in {renderSeconds.toFixed(0)} s · seed {seed}
+            {beatLabel ? ` · ${beatLabel}` : ""}
           </p>
         </div>
       </div>
@@ -398,6 +411,18 @@ export function SoundtrackPlayer({
           />
         </div>
       </div>
+
+      {score && showChords && (
+        <div className="space-y-3 rounded-lg border p-3">
+          <div>
+            <h4 className="text-sm font-bold">Chords per bar</h4>
+            <p className="text-xs text-muted-foreground">
+              Follow the composition on an instrument, bar by bar.
+            </p>
+          </div>
+          <ChordBars score={score} pos={pos} playing={playing} onSeek={seek} />
+        </div>
+      )}
 
       <div className="grid gap-2 sm:grid-cols-2">
         {([16, 24] as const).map((bits) => (

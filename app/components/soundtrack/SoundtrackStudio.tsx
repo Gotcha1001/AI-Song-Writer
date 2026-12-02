@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -27,6 +28,7 @@ import { randomSeed } from "@/lib/soundtrackMath";
 import { buildScore, type Score } from "@/lib/soundtrackScore";
 import {
   ARC_OPTIONS,
+  BEAT_STYLES,
   DURATION_MAX,
   DURATION_MIN,
   KEY_NAMES,
@@ -247,6 +249,10 @@ export function SoundtrackStudio() {
           seed: settings.seed,
           durationSec: settings.durationSec,
           sampleRate: settings.sampleRate,
+          beat: settings.beat,
+          beatStyle: settings.beatStyle,
+          beatLevel: settings.beatLevel,
+          showChords: settings.showChords,
         }),
       ),
     );
@@ -257,6 +263,15 @@ export function SoundtrackStudio() {
     (l) => settings.layers[l.id] >= 0.01,
   ).length;
   const preset = PRESETS.find((p) => p.id === presetId);
+  const beatStyleLabel = (id: string) =>
+    BEAT_STYLES.find((b) => b.id === id)?.label ?? id;
+  // the beat is part of the rendered file, so changing it needs a new render
+  const beatChanged =
+    rendered !== null &&
+    (rendered.used.beat !== settings.beat ||
+      (settings.beat &&
+        (rendered.used.beatStyle !== settings.beatStyle ||
+          rendered.used.beatLevel !== settings.beatLevel)));
 
   const generate = async (withSeed?: number) => {
     if (busy) return;
@@ -266,7 +281,7 @@ export function SoundtrackStudio() {
       );
       return;
     }
-    if (activeLayers === 0) {
+    if (activeLayers === 0 && !settings.beat) {
       setError("Turn at least one layer up first.");
       return;
     }
@@ -505,6 +520,84 @@ export function SoundtrackStudio() {
         </div>
       </Field>
 
+      <Field
+        label="Play-along (optional)"
+        hint="Aids for playing live instruments along with the soundtrack. Both are off by default, and with them off the file is exactly what it always was."
+      >
+        <div className="space-y-4 rounded-lg border p-4">
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <Label htmlFor="sc-beat" className="text-sm font-bold">
+                  Industrial drum beat
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  A mechanical, eerie beat behind the music: a dull press thump,
+                  clanking metal and a ticking machine, washed in reverb and
+                  echo. It sits exactly on the bars, from bar 1, and is mixed
+                  into the file.
+                </p>
+              </div>
+              <Switch
+                id="sc-beat"
+                checked={settings.beat}
+                onCheckedChange={(v) => update({ beat: v })}
+              />
+            </div>
+            {settings.beat && (
+              <>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {BEAT_STYLES.map((b) => (
+                    <Tile
+                      key={b.id}
+                      selected={settings.beatStyle === b.id}
+                      onClick={() => update({ beatStyle: b.id })}
+                    >
+                      <span className="block font-bold">{b.label}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {b.blurb}
+                      </span>
+                    </Tile>
+                  ))}
+                </div>
+                <SliderRow
+                  label="Beat level"
+                  hint="Kept low by design so it sits behind the music. Raise it if you need to hear it clearly over your own playing."
+                  value={Math.round(settings.beatLevel * 100)}
+                  onChange={(v) => update({ beatLevel: v / 100 })}
+                  display={`${Math.round(settings.beatLevel * 100)}%`}
+                />
+              </>
+            )}
+          </div>
+
+          <div className="flex items-start justify-between gap-3 border-t pt-4">
+            <div>
+              <Label htmlFor="sc-chords" className="text-sm font-bold">
+                Chords per bar
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                Under the player: the chord of every bar, what is playing now
+                and what comes next, and the four beats of the bar. It follows
+                the music and does not change the audio, so you can switch it on
+                or off at any time.
+              </p>
+            </div>
+            <Switch
+              id="sc-chords"
+              checked={settings.showChords}
+              onCheckedChange={(v) => update({ showChords: v })}
+            />
+          </div>
+          {beatChanged && (
+            <p className="text-xs text-amber-400">
+              The drum beat is part of the file, so create the soundtrack again
+              to hear this change.
+            </p>
+          )}
+        </div>
+      </Field>
+
       <Field label="Space and character">
         <div className="grid gap-x-6 gap-y-4 rounded-lg border p-4 sm:grid-cols-2">
           <SliderRow
@@ -599,6 +692,13 @@ export function SoundtrackStudio() {
           title={rendered.used.title || preset?.label || "soundtrack"}
           seed={rendered.used.seed}
           renderSeconds={rendered.renderSeconds}
+          score={rendered.score}
+          showChords={settings.showChords}
+          beatLabel={
+            rendered.used.beat
+              ? `drum beat: ${beatStyleLabel(rendered.used.beatStyle)}`
+              : undefined
+          }
         />
       )}
     </div>
