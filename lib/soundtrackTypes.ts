@@ -174,6 +174,34 @@ export const PULSE_STYLES: ReadonlyArray<{
   },
 ];
 
+/**
+ * The optional industrial drum beat (a play-along aid). Quantised and mechanical
+ * on purpose: it always sits exactly on the grid of the bars, so a live player can
+ * lock to it.
+ */
+export type BeatStyle = "piston" | "halftime" | "assembly";
+export const BEAT_STYLES: ReadonlyArray<{
+  id: BeatStyle;
+  label: string;
+  blurb: string;
+}> = [
+  {
+    id: "piston",
+    label: "Piston",
+    blurb: "Dull press thump on 1, metal clank on 2 and 4, a ticking machine",
+  },
+  {
+    id: "halftime",
+    label: "Half-time",
+    blurb: "Slow and heavy: one thump, one clank on 3, sparse ticks",
+  },
+  {
+    id: "assembly",
+    label: "Assembly line",
+    blurb: "Relentless thump on every beat, a clank on 4, a fast sewing tick",
+  },
+];
+
 export interface SoundtrackSettings {
   title: string;
   seed: number;
@@ -197,6 +225,17 @@ export interface SoundtrackSettings {
   /** How much the sounds travel across the stereo field, 0..1. */
   motion: number;
   sampleRate: 44100 | 48000;
+  /**
+   * Optional play-along aids. Both are OFF by default, and with them off the
+   * rendered file is bit-for-bit what it was before they existed.
+   */
+  /** Add the industrial drum beat to the render. */
+  beat: boolean;
+  beatStyle: BeatStyle;
+  /** Level of the beat, 0..1. Kept low by design: it sits behind the music. */
+  beatLevel: number;
+  /** Show the chord of every bar, and follow the playhead, in the player. */
+  showChords: boolean;
 }
 
 export const DURATION_MIN = 30;
@@ -231,15 +270,25 @@ const layers = (
 
 export type PresetId = "zimmer" | "ghosts" | "blackmesa" | "heist" | "drift";
 
+/** Settings that belong to the person, not to a style: a preset never changes them. */
+export type KeptSettings = Pick<
+  SoundtrackSettings,
+  | "title"
+  | "seed"
+  | "durationSec"
+  | "sampleRate"
+  | "beat"
+  | "beatStyle"
+  | "beatLevel"
+  | "showChords"
+>;
+
 export interface SoundtrackPreset {
   id: PresetId;
   label: string;
   tag: string;
   blurb: string;
-  settings: Omit<
-    SoundtrackSettings,
-    "title" | "seed" | "durationSec" | "sampleRate"
-  >;
+  settings: Omit<SoundtrackSettings, keyof KeptSettings>;
 }
 
 export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
@@ -409,9 +458,7 @@ export function presetById(id: PresetId): SoundtrackPreset {
 
 export function settingsFromPreset(
   id: PresetId,
-  keep?: Partial<
-    Pick<SoundtrackSettings, "title" | "seed" | "durationSec" | "sampleRate">
-  >,
+  keep?: Partial<KeptSettings>,
 ): SoundtrackSettings {
   const p = presetById(id);
   return {
@@ -419,6 +466,10 @@ export function settingsFromPreset(
     seed: keep?.seed ?? 20260101,
     durationSec: keep?.durationSec ?? 180,
     sampleRate: keep?.sampleRate ?? 44100,
+    beat: keep?.beat ?? false,
+    beatStyle: keep?.beatStyle ?? "piston",
+    beatLevel: keep?.beatLevel ?? 0.5,
+    showChords: keep?.showChords ?? false,
     ...p.settings,
     layers: { ...p.settings.layers },
   };
@@ -466,5 +517,10 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     darkness: num(raw.darkness, 0, 1, d.darkness),
     motion: num(raw.motion, 0, 1, d.motion),
     sampleRate: raw.sampleRate === 48000 ? 48000 : 44100,
+    // settings saved before the play-along options existed simply get "off"
+    beat: raw.beat === true,
+    beatStyle: oneOf(raw.beatStyle, BEAT_STYLES, d.beatStyle),
+    beatLevel: num(raw.beatLevel, 0, 1, d.beatLevel),
+    showChords: raw.showChords === true,
   };
 }
