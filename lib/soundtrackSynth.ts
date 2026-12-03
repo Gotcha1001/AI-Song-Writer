@@ -298,6 +298,42 @@ export function hallImpulse(ctx: Ctx, size: number): AudioBuffer {
   return buf;
 }
 
+/**
+ * A bright, glittering tail for the "shimmer" send: about 6 s of noise with the low
+ * end stripped out, slowly swelling and ebbing (a different rate in each ear), so
+ * everything sent through it blooms and sparkles instead of just fading.
+ */
+export function shimmerImpulse(ctx: Ctx): AudioBuffer {
+  const seconds = 6;
+  const rt60 = 4.6;
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * seconds);
+  const buf = ctx.createBuffer(2, len, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    let seed = ch === 0 ? 0x2468ace1 : 0x13579bdf;
+    const rnd = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const d = buf.getChannelData(ch);
+    const rate = ch === 0 ? 0.31 : 0.43;
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const env = Math.exp((-6.91 * t) / rt60);
+      const fadeIn = Math.pow(Math.min(1, t / 0.12), 2);
+      const n = rnd() * 2 - 1;
+      lp += 0.07 * (n - lp);
+      const bright = n - lp * 0.95;
+      const ebb = 0.62 + 0.38 * Math.sin(2 * Math.PI * rate * t + ch * 1.9);
+      d[i] = bright * env * fadeIn * ebb;
+    }
+    const taper = Math.floor(sr * 0.25);
+    for (let i = 0; i < taper; i++) d[len - 1 - i] *= i / taper;
+  }
+  return buf;
+}
+
 /* ------------------------------ tonal voices ------------------------------- */
 
 export interface PadVoiceOpts {
@@ -549,6 +585,240 @@ export function warmLead(ctx: Ctx, out: AudioNode, o: LeadOpts): void {
   lp.connect(amp);
   if (o.pan !== undefined) amp.connect(panNode(ctx, o.pan)).connect(out);
   else amp.connect(out);
+  stopAt(nodes, o.t + o.dur + rel + 0.1);
+}
+
+export interface TineOpts {
+  t: number;
+  midi: number;
+  vel: number;
+  pan?: number;
+}
+
+/**
+ * A solo cello: bowed, so it fades in rather than striking. Three detuned saws with a
+ * late vibrato, a rosin scratch at the start of every bow stroke, and two body
+ * resonances that give it its wood.
+ */
+export function cello(ctx: Ctx, out: AudioNode, o: LeadOpts, rng: Rng): void {
+  const f = midiToHz(o.midi);
+  const rel = 0.7;
+  const lp = filterNode(ctx, "lowpass", 700, 0.7);
+  lp.frequency.setValueAtTime(500, o.t);
+  lp.frequency.linearRampToValueAtTime(1300 + 1700 * o.vel, o.t + 0.45);
+  lp.frequency.linearRampToValueAtTime(1000 + 700 * o.vel, o.t + o.dur);
+  const body1 = filterNode(ctx, "peaking", 280, 1.1);
+  body1.gain.value = 6;
+  const body2 = filterNode(ctx, "peaking", 1100, 1.4);
+  body2.gain.value = 4;
+  lp.connect(body1).connect(body2);
+  const amp = gainNode(ctx, 0);
+  const peak = 0.3 * o.vel;
+  amp.gain.setValueAtTime(0, o.t);
+  amp.gain.linearRampToValueAtTime(peak, o.t + 0.26);
+  amp.gain.linearRampToValueAtTime(peak * 0.85, o.t + o.dur);
+  amp.gain.exponentialRampToValueAtTime(EPS, o.t + o.dur + rel);
+  body2.connect(amp);
+  const lfo = oscNode(ctx, "sine", rng.range(4.8, 5.4));
+  const depth = gainNode(ctx, 0);
+  depth.gain.setValueAtTime(0, o.t);
+  depth.gain.linearRampToValueAtTime(14, o.t + Math.max(0.7, o.dur * 0.6));
+  lfo.connect(depth);
+  const nodes: AudioScheduledSourceNode[] = [lfo];
+  const add = (type: OscillatorType, hz: number, det: number, lv: number) => {
+    const os = oscNode(ctx, type, hz, det);
+    depth.connect(os.detune);
+    os.connect(gainNode(ctx, lv)).connect(lp);
+    os.start(o.t);
+    nodes.push(os);
+  };
+  add("sawtooth", f, -6, 0.38);
+  add("sawtooth", f, 0, 0.3);
+  add("sawtooth", f, 6, 0.38);
+  add("triangle", f / 2, 0, 0.25);
+  lfo.start(o.t);
+  // bow scratch
+  const nz = noiseSource(ctx, "white", o.t, 0.22, rng);
+  const nb = filterNode(ctx, "bandpass", Math.min(f * 4, 3500), 1.2);
+  const ng = gainNode(ctx, 0);
+  ng.gain.setValueAtTime(0, o.t);
+  ng.gain.linearRampToValueAtTime(0.06 * o.vel, o.t + 0.04);
+  ng.gain.exponentialRampToValueAtTime(EPS, o.t + 0.22);
+  nz.connect(nb).connect(ng).connect(lp);
+  if (o.pan !== undefined) amp.connect(panNode(ctx, o.pan)).connect(out);
+  else amp.connect(out);
+  stopAt(nodes, o.t + o.dur + rel + 0.1);
+}
+
+/**
+ * A music box: a plucked metal tine. A bright, slightly sour set of partials, the
+ * lowest one doubled a few cents apart so it wobbles as it rings out, and a tiny
+ * tick from the comb.
+ */
+export function musicBox(
+  ctx: Ctx,
+  out: AudioNode,
+  o: TineOpts,
+  rng: Rng,
+): void {
+  const f = midiToHz(o.midi);
+  const dest = o.pan === undefined ? out : panNode(ctx, o.pan);
+  if (o.pan !== undefined) dest.connect(out);
+  const nodes: AudioScheduledSourceNode[] = [];
+  const parts: Array<[number, number, number, number]> = [
+    // ratio, level, decay (s), detune (cents)
+    [1, 0.5, 2.6, -4],
+    [1, 0.35, 2.3, 4],
+    [4.02, 0.2, 0.9, 0],
+    [6.27, 0.12, 0.45, 0],
+    [9.8, 0.06, 0.22, 0],
+  ];
+  for (const [ratio, lv, tau, det] of parts) {
+    const hz = f * ratio;
+    if (hz > 12500) continue;
+    const os = oscNode(ctx, "sine", hz, det);
+    const g = gainNode(ctx, 0);
+    percussiveEnv(g.gain, o.t, lv * o.vel, tau, 0.002);
+    os.connect(g).connect(dest);
+    os.start(o.t);
+    os.stop(o.t + tau + 0.1);
+    nodes.push(os);
+  }
+  const nz = noiseSource(ctx, "white", o.t, 0.03, rng);
+  const hp = filterNode(ctx, "highpass", 5000, 0.7);
+  const ng = gainNode(ctx, 0);
+  percussiveEnv(ng.gain, o.t, 0.04 * o.vel, 0.025, 0.0008);
+  nz.connect(hp).connect(ng).connect(dest);
+}
+
+/**
+ * A kalimba (thumb piano): soft and woody. A warm fundamental, a quick high "ting"
+ * from the tine, and a hollow thump from the wooden box underneath.
+ */
+export function kalimba(ctx: Ctx, out: AudioNode, o: TineOpts, rng: Rng): void {
+  const f = midiToHz(o.midi);
+  const dest = o.pan === undefined ? out : panNode(ctx, o.pan);
+  if (o.pan !== undefined) dest.connect(out);
+  const lp = filterNode(ctx, "lowpass", 2400 + 2600 * o.vel, 0.4);
+  lp.connect(dest);
+  const parts: Array<[OscillatorType, number, number, number]> = [
+    ["sine", 1, 0.62, 1.7],
+    ["sine", 2, 0.14, 0.7],
+    ["sine", 5.4, 0.1, 0.16],
+    ["triangle", 0.5, 0.12, 0.55],
+  ];
+  for (const [type, ratio, lv, tau] of parts) {
+    const os = oscNode(ctx, type, f * ratio);
+    const g = gainNode(ctx, 0);
+    percussiveEnv(g.gain, o.t, lv * o.vel, tau, 0.003);
+    os.connect(g).connect(lp);
+    os.start(o.t);
+    os.stop(o.t + tau + 0.1);
+  }
+  // the thump of the box
+  const nz = noiseSource(ctx, "white", o.t, 0.07, rng);
+  const bp = filterNode(ctx, "bandpass", 420 + f * 0.4, 1.6);
+  const ng = gainNode(ctx, 0);
+  percussiveEnv(ng.gain, o.t, 0.1 * o.vel, 0.06, 0.001);
+  nz.connect(bp).connect(ng).connect(lp);
+}
+
+/**
+ * A breathy concert flute: a pure tone with a little octave in it, a late vibrato,
+ * a hiss of breath that rides with the note, and a small "chiff" as it speaks.
+ */
+export function flute(ctx: Ctx, out: AudioNode, o: LeadOpts, rng: Rng): void {
+  const f = midiToHz(o.midi);
+  const rel = 0.5;
+  const amp = gainNode(ctx, 0);
+  const peak = 0.34 * o.vel;
+  amp.gain.setValueAtTime(0, o.t);
+  amp.gain.linearRampToValueAtTime(peak, o.t + 0.14);
+  amp.gain.linearRampToValueAtTime(peak * 0.82, o.t + o.dur);
+  amp.gain.exponentialRampToValueAtTime(EPS, o.t + o.dur + rel);
+  const lfo = oscNode(ctx, "sine", rng.range(5, 5.6));
+  const depth = gainNode(ctx, 0);
+  depth.gain.setValueAtTime(0, o.t);
+  depth.gain.linearRampToValueAtTime(7, o.t + Math.max(0.5, o.dur * 0.7));
+  lfo.connect(depth);
+  const nodes: AudioScheduledSourceNode[] = [lfo];
+  const add = (type: OscillatorType, mult: number, lv: number) => {
+    const os = oscNode(ctx, type, f * mult);
+    depth.connect(os.detune);
+    os.connect(gainNode(ctx, lv)).connect(amp);
+    os.start(o.t);
+    nodes.push(os);
+  };
+  add("sine", 1, 1);
+  add("triangle", 2, 0.14);
+  add("sine", 3, 0.05);
+  lfo.start(o.t);
+  const breath = noiseSource(ctx, "pink", o.t, o.dur + rel + 0.1, rng);
+  const bb = filterNode(ctx, "bandpass", Math.min(f * 2.2, 6000), 1.6);
+  breath.connect(bb).connect(gainNode(ctx, 0.5)).connect(amp);
+  const ch = noiseSource(ctx, "white", o.t, 0.09, rng);
+  const cb = filterNode(ctx, "bandpass", Math.min(f * 3, 7000), 2);
+  const cg = gainNode(ctx, 0);
+  percussiveEnv(cg.gain, o.t, 0.08 * o.vel, 0.08, 0.004);
+  ch.connect(cb).connect(cg).connect(amp);
+  if (o.pan !== undefined) amp.connect(panNode(ctx, o.pan)).connect(out);
+  else amp.connect(out);
+  stopAt(nodes, o.t + o.dur + rel + 0.1);
+}
+
+/**
+ * A single ghostly voice singing the theme: detuned saws with a slow vibrato and a
+ * breath of noise through vowel formants that glide from "oo" to "ah" as the note
+ * opens up.
+ */
+export function ghostVoice(
+  ctx: Ctx,
+  out: AudioNode,
+  o: LeadOpts,
+  rng: Rng,
+): void {
+  const f = midiToHz(o.midi);
+  const rel = 1;
+  const a = VOWELS.o;
+  const b = VOWELS.a;
+  const src = gainNode(ctx, 1);
+  const nodes: AudioScheduledSourceNode[] = [];
+  const vib = oscNode(ctx, "sine", rng.range(4.8, 5.5));
+  const vd = gainNode(ctx, 0);
+  vd.gain.setValueAtTime(0, o.t);
+  vd.gain.linearRampToValueAtTime(12, o.t + Math.max(0.6, o.dur * 0.7));
+  vib.connect(vd);
+  nodes.push(vib);
+  for (const det of [-11, 0, 11]) {
+    const os = oscNode(ctx, "sawtooth", f, det + rng.range(-2, 2));
+    vd.connect(os.detune);
+    os.connect(gainNode(ctx, 0.3)).connect(src);
+    nodes.push(os);
+  }
+  const nz = noiseSource(ctx, "pink", o.t, o.dur + rel + 0.1, rng);
+  nz.connect(gainNode(ctx, 0.14)).connect(src);
+  const sum = gainNode(ctx, 1);
+  const open = Math.min(o.dur, 1.6);
+  [1, 0.7, 0.35].forEach((w, i) => {
+    const bp = filterNode(ctx, "bandpass", a[i], 7);
+    bp.frequency.setValueAtTime(a[i], o.t);
+    bp.frequency.linearRampToValueAtTime(b[i], o.t + open);
+    src
+      .connect(bp)
+      .connect(gainNode(ctx, 3.2 * w))
+      .connect(sum);
+  });
+  const soft = filterNode(ctx, "lowpass", 4200, 0.5);
+  const amp = gainNode(ctx, 0);
+  const peak = 0.3 * o.vel;
+  amp.gain.setValueAtTime(0, o.t);
+  amp.gain.linearRampToValueAtTime(peak, o.t + 0.35);
+  amp.gain.linearRampToValueAtTime(peak * 0.8, o.t + o.dur);
+  amp.gain.exponentialRampToValueAtTime(EPS, o.t + o.dur + rel);
+  sum.connect(soft).connect(amp);
+  if (o.pan !== undefined) amp.connect(panNode(ctx, o.pan)).connect(out);
+  else amp.connect(out);
+  for (const n of nodes) n.start(o.t);
   stopAt(nodes, o.t + o.dur + rel + 0.1);
 }
 
@@ -1128,4 +1398,299 @@ export function whisper(
     n.start(o.t);
     n.stop(o.t + o.dur + 0.1);
   }
+}
+
+/* ------------------------ pulsing subs, ether and texture ------------------------ */
+
+/** A random walk that stays between lo and hi: for things that should breathe, not jump. */
+export function walkCurve(
+  rng: Rng,
+  n: number,
+  lo: number,
+  hi: number,
+  step = 0.3,
+): Float32Array {
+  const v = new Float32Array(Math.max(2, n));
+  let x = rng.next();
+  for (let i = 0; i < v.length; i++) {
+    x = clamp(x + (rng.next() - 0.5) * step, 0, 1);
+    v[i] = lerp(lo, hi, x);
+  }
+  return v;
+}
+
+/** A cosine wave: it peaks at t = 0, so a pump built on it lands exactly on the beat. */
+export function cosineWave(ctx: Ctx): PeriodicWave {
+  return ctx.createPeriodicWave(
+    new Float32Array([0, 1]),
+    new Float32Array([0, 0]),
+  );
+}
+
+/**
+ * Turns a -1..1 wave into a 0..1 throb. `sharp` 1 is a plain round swell; higher is a
+ * shorter, punchier pulse that falls away to nothing between beats.
+ */
+export function throbShaper(ctx: Ctx, sharp: number): WaveShaperNode {
+  const n = 1024;
+  const c = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    c[i] = Math.pow((x + 1) / 2, sharp);
+  }
+  return shaperNode(ctx, c, "none");
+}
+
+/** A long, falling sub: 84 Hz sinking to 27 Hz, with a body an octave up that dies sooner. */
+export function subDrop(
+  ctx: Ctx,
+  out: AudioNode,
+  t: number,
+  vel: number,
+): void {
+  const amp = gainNode(ctx, 0);
+  percussiveEnv(amp.gain, t, vel * 0.9, 4.4, 0.012);
+  const sh = shaperNode(ctx, tanhCurve(1.5));
+  amp.connect(sh).connect(out);
+  const s = oscNode(ctx, "sine", 84);
+  s.frequency.setValueAtTime(84, t);
+  s.frequency.exponentialRampToValueAtTime(27, t + 2.4);
+  s.connect(amp);
+  const body = oscNode(ctx, "triangle", 54);
+  body.frequency.setValueAtTime(54, t);
+  body.frequency.exponentialRampToValueAtTime(34, t + 1.6);
+  const bg = gainNode(ctx, 0);
+  percussiveEnv(bg.gain, t, vel * 0.3, 1.8, 0.012);
+  body.connect(bg).connect(sh);
+  for (const n of [s, body]) {
+    n.start(t);
+    n.stop(t + 4.6);
+  }
+}
+
+/** The breath in before a drop: a sub that rises and swells, then cuts off exactly at t + dur. */
+export function subSuck(
+  ctx: Ctx,
+  out: AudioNode,
+  o: { t: number; dur: number; level: number },
+): void {
+  const g = gainNode(ctx, 0);
+  sweepParam(
+    g.gain,
+    o.t,
+    o.dur,
+    (x) => o.level * Math.pow(x, 2.2) * smoothstep((1 - x) / 0.03),
+    96,
+  );
+  g.connect(out);
+  const a = oscNode(ctx, "sine", 27);
+  a.frequency.setValueAtTime(27, o.t);
+  a.frequency.exponentialRampToValueAtTime(62, o.t + o.dur);
+  const b = oscNode(ctx, "triangle", 54);
+  b.frequency.setValueAtTime(54, o.t);
+  b.frequency.exponentialRampToValueAtTime(124, o.t + o.dur);
+  a.connect(g);
+  b.connect(gainNode(ctx, 0.25)).connect(g);
+  for (const n of [a, b]) {
+    n.start(o.t);
+    n.stop(o.t + o.dur + 0.05);
+  }
+}
+
+export interface EtherOpts {
+  t: number;
+  dur: number;
+  /** Hz of the lowest partial. */
+  base: number;
+  level: number;
+  /** How many partials, 3..10. */
+  partials: number;
+  /** 0..1: how far the partials wander across the stereo field. */
+  motion: number;
+}
+
+/** Ratios that are part consonant (1.5, 2, 3) and part inharmonic (3.51, 4.17, 5.43...). */
+const ETHER_RATIOS = [1, 1.5, 2.01, 2.99, 3.51, 4.17, 5.43, 6.79, 8.12, 9.64];
+
+/**
+ * A cloud of glass: a handful of pure partials that each breathe on their own random
+ * walk, drift a few cents and slide slowly across the stereo field. They never form a
+ * melody or a rhythm; the ear just hears a shimmering, slowly changing light.
+ */
+export function etherCloud(
+  ctx: Ctx,
+  out: AudioNode,
+  o: EtherOpts,
+  rng: Rng,
+): void {
+  const n = clamp(Math.round(o.partials), 3, ETHER_RATIOS.length);
+  const pts = clamp(Math.ceil(o.dur * 3), 24, 160);
+  const nodes: AudioScheduledSourceNode[] = [];
+  for (let i = 0; i < n; i++) {
+    const hz = o.base * ETHER_RATIOS[i] * (1 + rng.range(-0.003, 0.003));
+    if (hz > 9500) continue;
+    const os = oscNode(ctx, i % 3 === 2 ? "triangle" : "sine", hz);
+    const drift = oscNode(ctx, "sine", rng.range(0.02, 0.11));
+    drift.connect(gainNode(ctx, rng.range(4, 14))).connect(os.detune);
+
+    const walk = walkCurve(rng, pts, 0.05, 1, 0.22);
+    const lv = (o.level / Math.sqrt(n)) * (1 / (1 + 0.18 * i));
+    const curve = new Float32Array(pts);
+    for (let k = 0; k < pts; k++)
+      curve[k] =
+        lv * walk[k] * Math.pow(swellShape(k / (pts - 1), 0.32, 0.38), 1.3);
+    const g = gainNode(ctx, 0);
+    g.gain.setValueCurveAtTime(curve, o.t, o.dur);
+
+    const pan = panNode(ctx, rng.range(-0.9, 0.9) * (0.5 + 0.5 * o.motion));
+    const panLfo = oscNode(ctx, "sine", rng.range(0.025, 0.12));
+    panLfo.connect(gainNode(ctx, 0.15 + 0.4 * o.motion)).connect(pan.pan);
+
+    os.connect(g).connect(pan).connect(out);
+    for (const x of [os, drift, panLfo]) {
+      x.start(o.t);
+      nodes.push(x);
+    }
+  }
+  stopAt(nodes, o.t + o.dur + 0.1);
+}
+
+export interface ChoirOpts {
+  t: number;
+  dur: number;
+  midi: number;
+  level: number;
+  from: string;
+  to: string;
+  pan: number;
+}
+
+/**
+ * One voice of a ghost choir: four detuned saws with a slow, uneven vibrato and a
+ * breath of noise, pushed through three vowel formants that glide from one vowel to
+ * another while the whole thing swells in and out over many seconds.
+ */
+export function choirVoice(
+  ctx: Ctx,
+  out: AudioNode,
+  o: ChoirOpts,
+  rng: Rng,
+): void {
+  const a = VOWELS[o.from] ?? VOWELS.a;
+  const b = VOWELS[o.to] ?? VOWELS.o;
+  const f = midiToHz(o.midi);
+  const src = gainNode(ctx, 1);
+  const nodes: AudioScheduledSourceNode[] = [];
+
+  const vib = oscNode(ctx, "sine", rng.range(4.6, 5.6));
+  const vibDepth = gainNode(ctx, 0);
+  vibDepth.gain.setValueAtTime(0, o.t);
+  vibDepth.gain.linearRampToValueAtTime(9, o.t + o.dur * 0.5);
+  vib.connect(vibDepth);
+  const sway = oscNode(ctx, "sine", rng.range(0.13, 0.31));
+  const swayDepth = gainNode(ctx, 14);
+  sway.connect(swayDepth);
+  nodes.push(vib, sway);
+
+  for (const det of [-14, -5, 6, 15]) {
+    const os = oscNode(ctx, "sawtooth", f, det + rng.range(-2, 2));
+    vibDepth.connect(os.detune);
+    swayDepth.connect(os.detune);
+    os.connect(gainNode(ctx, 0.22)).connect(src);
+    nodes.push(os);
+  }
+  const nz = noiseSource(ctx, "pink", o.t, o.dur + 0.1, rng);
+  nz.connect(gainNode(ctx, 0.2)).connect(src);
+
+  const sum = gainNode(ctx, 1);
+  [1, 0.7, 0.35].forEach((w, i) => {
+    const bp = filterNode(ctx, "bandpass", a[i], 7);
+    bp.frequency.setValueAtTime(a[i], o.t);
+    bp.frequency.linearRampToValueAtTime(b[i], o.t + o.dur);
+    src
+      .connect(bp)
+      .connect(gainNode(ctx, 3.2 * w))
+      .connect(sum);
+  });
+  const soft = filterNode(ctx, "lowpass", 4200, 0.5);
+  const amp = gainNode(ctx, 0);
+  sweepParam(
+    amp.gain,
+    o.t,
+    o.dur,
+    (x) => o.level * Math.pow(swellShape(x, 0.45, 0.45), 1.25),
+    128,
+  );
+  sum.connect(soft).connect(amp).connect(panNode(ctx, o.pan)).connect(out);
+  for (const n of nodes) n.start(o.t);
+  stopAt(nodes, o.t + o.dur + 0.1);
+}
+
+/** One tiny glassy sparkle: a pure tone that blooms for a moment and dies away. */
+export function grain(
+  ctx: Ctx,
+  out: AudioNode,
+  o: {
+    t: number;
+    hz: number;
+    dur: number;
+    level: number;
+    pan: number;
+    wave?: OscillatorType;
+  },
+): void {
+  const os = oscNode(ctx, o.wave ?? "sine", o.hz);
+  const g = gainNode(ctx, 0);
+  g.gain.setValueAtTime(0, o.t);
+  g.gain.linearRampToValueAtTime(o.level, o.t + o.dur * 0.18);
+  g.gain.exponentialRampToValueAtTime(EPS, o.t + o.dur);
+  os.connect(g).connect(panNode(ctx, o.pan)).connect(out);
+  os.start(o.t);
+  os.stop(o.t + o.dur + 0.02);
+}
+
+export interface PipeOpts {
+  t: number;
+  dur: number;
+  /** Where the pipe is tuned, and when it glides there. The first entry sets the start. */
+  schedule: Array<{ t: number; hz: number }>;
+  q: number;
+  level: number;
+  /** Breathing rate in Hz (a full in-and-out takes 1 / rate seconds). */
+  rate: number;
+  pan: number;
+}
+
+/**
+ * Wind blowing across a pipe: pink noise through a very sharp resonance (and a fainter
+ * one a twelfth above) that glides to each new chord, with a slow breath in the level.
+ */
+export function breathPipe(
+  ctx: Ctx,
+  out: AudioNode,
+  o: PipeOpts,
+  rng: Rng,
+): void {
+  const nz = noiseSource(ctx, "pink", o.t, o.dur + 0.1, rng);
+  const sum = gainNode(ctx, 1);
+  const makeup = 0.6 * Math.sqrt(o.q);
+  [
+    { mult: 1, w: 1 },
+    { mult: 3, w: 0.35 },
+  ].forEach(({ mult, w }) => {
+    const bp = filterNode(ctx, "bandpass", o.schedule[0].hz * mult, o.q);
+    o.schedule.forEach((p, i) => {
+      if (i === 0) bp.frequency.setValueAtTime(p.hz * mult, o.t);
+      else bp.frequency.setTargetAtTime(p.hz * mult, p.t, 0.9);
+    });
+    nz.connect(bp)
+      .connect(gainNode(ctx, makeup * w))
+      .connect(sum);
+  });
+  const breath = gainNode(ctx, 0.55 * o.level);
+  const lfo = oscNode(ctx, "sine", o.rate);
+  lfo.connect(gainNode(ctx, 0.45 * o.level)).connect(breath.gain);
+  lfo.start(o.t);
+  stopAt([lfo], o.t + o.dur + 0.1);
+  sum.connect(breath).connect(panNode(ctx, o.pan)).connect(out);
 }
