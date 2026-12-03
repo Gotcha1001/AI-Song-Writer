@@ -7,7 +7,8 @@
 //
 //   each layer ─► its own bus ─┬─► mix (dry) ─────────────────────────┐
 //                              ├─► reverb send ─► hall (convolver) ───┤
-//                              └─► delay send  ─► ping-pong echo ─────┤
+//                              ├─► delay send  ─► ping-pong echo ─────┤
+//                              └─► shimmer send ─► bright glitter tail ┤
 //                                                                      ▼
 //   tape wow & flutter ─► tone (dark / bright) ─► 28 Hz high-pass ─► glue compressor
 //   ─► soft clip ─► master fade in / out ─► out
@@ -32,19 +33,29 @@ import {
 import {
   TAIL_SECONDS,
   type LayerId,
+  type MotifVoice,
   type SoundtrackSettings,
 } from "@/lib/soundtrackTypes";
 import {
+  bell,
+  cello,
   braam,
   boom,
+  breathPipe,
+  choirVoice,
   clank,
+  cosineWave,
   crackleBuffer,
   crushCurve,
+  etherCloud,
   feltPiano,
+  flute,
   filterNode,
   flyBy,
   fmBell,
   gainNode,
+  ghostVoice,
+  grain,
   hallImpulse,
   noiseBuffer,
   noiseRiser,
@@ -60,11 +71,17 @@ import {
   scrape,
   shaperNode,
   shepard,
+  shimmerImpulse,
   steam,
   stopAt,
+  kalimba,
+  musicBox,
+  subDrop,
+  subSuck,
   sweepParam,
   taiko,
   tanhCurve,
+  throbShaper,
   VOWEL_NAMES,
   warmLead,
   whisper,
@@ -100,9 +117,14 @@ const dyn = (I: number) => 0.3 + 0.7 * Math.pow(clamp(I, 0, 1), 1.2);
 const CAL_DB: Record<LayerId, number> = {
   pads: -9,
   drone: -27,
+  subs: -20,
   pulse: -15,
   motif: -22,
   bells: -18,
+  choir: -19,
+  ether: -25,
+  shimmer: -17,
+  tides: -15,
   braams: -16,
   impacts: -18,
   risers: -14,
@@ -122,6 +144,8 @@ interface Master {
   mixIn: GainNode;
   revIn: GainNode;
   dlyIn: GainNode;
+  /** Input of the bright "shimmer" tail; null when no layer that uses it is on. */
+  shimIn: GainNode | null;
   sendScale: number;
 }
 
@@ -163,6 +187,30 @@ function buildMaster(ctx: Ctx, s: SoundtrackSettings, score: Score): Master {
   dR.connect(panNode(ctx, 0.8)).connect(echoOut);
   echoOut.connect(mixIn);
   echoOut.connect(gainNode(ctx, 0.25)).connect(revIn);
+
+  /* ---- shimmer: a bright, glittering tail that only the airy layers feed ---- */
+  const wantShim = (
+    ["bells", "choir", "ether", "shimmer", "tides"] as LayerId[]
+  ).some((id) => s.layers[id] >= 0.01);
+  let shimIn: GainNode | null = null;
+  if (wantShim) {
+    shimIn = gainNode(ctx, 1);
+    const shimHp = filterNode(ctx, "highpass", 1400, 0.6);
+    const shimLp = filterNode(
+      ctx,
+      "lowpass",
+      lerp(11000, 5200, s.darkness),
+      0.5,
+    );
+    const shimVerb = ctx.createConvolver();
+    shimVerb.buffer = shimmerImpulse(ctx);
+    shimIn
+      .connect(shimHp)
+      .connect(shimLp)
+      .connect(shimVerb)
+      .connect(gainNode(ctx, 0.7))
+      .connect(mixIn);
+  }
 
   /* ---- tape: wow and flutter move the pitch of everything a few cents ---- */
   let afterTape: AudioNode = mixIn;
@@ -217,7 +265,7 @@ function buildMaster(ctx: Ctx, s: SoundtrackSettings, score: Score): Master {
     96,
   );
 
-  return { mixIn, revIn, dlyIn, sendScale: 0.25 + 1.5 * s.space };
+  return { mixIn, revIn, dlyIn, shimIn, sendScale: 0.25 + 1.5 * s.space };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -232,7 +280,10 @@ interface Env {
   /** Seeded random generator that belongs to one layer. */
   rng(name: string): Rng;
   /** A new input bus for a layer: its level, and how much goes to reverb / echo. */
-  bus(id: LayerId, o: { rev: number; dly: number; dry?: number }): GainNode;
+  bus(
+    id: LayerId,
+    o: { rev: number; dly: number; dry?: number; shim?: number },
+  ): GainNode;
   chordAt(t: number): ScoreChord;
   /** 1.2 (bright) .. 0.55 (dark): scales the filter cutoffs of the tonal layers. */
   bright: number;
@@ -460,15 +511,32 @@ const buildPulse: LayerBuilder = (e) => {
 };
 
 /* ---- motif: the theme ---- */
+
+/** Loudness trim per theme voice (measured so every voice sits level with the piano). */
+const MOTIF_GAIN: Record<MotifVoice, number> = {
+  piano: 1,
+  bell: 2.9,
+  synth: 1.6,
+  cello: 1.35,
+  musicbox: 1.5,
+  kalimba: 1.7,
+  flute: 0.82,
+  voice: 2.6,
+};
+
+/** Moves a note by whole octaves until it lies between lo and hi. */
+const foldInto = (midi: number, lo: number, hi: number) => {
+  let m = midi;
+  while (m < lo) m += 12;
+  while (m > hi) m -= 12;
+  return m;
+};
 const buildMotif: LayerBuilder = (e) => {
   const { ctx, score, s } = e;
   const rng = e.rng("motif");
   const voice = s.motifVoice;
   // the voices differ a lot in loudness: the felt piano is the reference
-  const bus = gainNode(
-    ctx,
-    voice === "bell" ? 2.9 : voice === "synth" ? 1.6 : 1,
-  );
+  const bus = gainNode(ctx, MOTIF_GAIN[voice]);
   bus.connect(e.bus("motif", { rev: 0.5, dly: 0.35 }));
 
   if (voice === "piano") {
@@ -536,6 +604,71 @@ const buildMotif: LayerBuilder = (e) => {
         ratio: rng.chance(0.5) ? 3.5 : 1.4,
         pan,
       });
+    } else if (voice === "cello") {
+      cello(
+        ctx,
+        bus,
+        {
+          t: n.t,
+          midi: foldInto(n.midi - 12, 40, 69),
+          vel: n.vel,
+          dur: Math.max(1, n.dur * 0.98),
+          pan: pan * 0.4,
+        },
+        rng,
+      );
+    } else if (voice === "musicbox") {
+      musicBox(
+        ctx,
+        bus,
+        { t: n.t, midi: foldInto(n.midi, 72, 96), vel: n.vel, pan },
+        rng,
+      );
+    } else if (voice === "kalimba") {
+      kalimba(
+        ctx,
+        bus,
+        { t: n.t, midi: foldInto(n.midi, 60, 88), vel: n.vel, pan },
+        rng,
+      );
+      if (I > 0.6 && rng.chance(0.4))
+        kalimba(
+          ctx,
+          bus,
+          {
+            t: n.t + 0.02,
+            midi: foldInto(n.midi, 60, 88) - 12,
+            vel: n.vel * 0.5,
+            pan: -pan,
+          },
+          rng,
+        );
+    } else if (voice === "flute") {
+      flute(
+        ctx,
+        bus,
+        {
+          t: n.t,
+          midi: foldInto(n.midi, 67, 93),
+          vel: n.vel,
+          dur: Math.max(0.9, n.dur * 0.95),
+          pan: pan * 0.5,
+        },
+        rng,
+      );
+    } else if (voice === "voice") {
+      ghostVoice(
+        ctx,
+        bus,
+        {
+          t: n.t,
+          midi: foldInto(n.midi - 12, 55, 76),
+          vel: n.vel,
+          dur: Math.max(1.2, n.dur * 0.98),
+          pan: pan * 0.5,
+        },
+        rng,
+      );
     } else {
       warmLead(ctx, bus, {
         t: n.t,
@@ -552,7 +685,7 @@ const buildMotif: LayerBuilder = (e) => {
 const buildBells: LayerBuilder = (e) => {
   const { ctx, score } = e;
   const rng = e.rng("bells");
-  const bus = e.bus("bells", { rev: 0.9, dly: 0.7 });
+  const bus = e.bus("bells", { rev: 0.9, dly: 0.7, shim: 0.35 });
   const times = eventTimes(
     rng,
     rng.range(2, 8),
@@ -580,6 +713,313 @@ const buildBells: LayerBuilder = (e) => {
       pan: rng.range(-0.85, 0.85),
     });
   }
+};
+
+/* ---- shared by the new layers ---- */
+
+/** The MIDI note with pitch class `pc` that lies closest to `center`. */
+const nearestMidi = (pc: number, center: number) => {
+  const below = center - mod(center - pc, 12);
+  return center - below <= below + 12 - center ? below : below + 12;
+};
+
+/* ---- subs: sub synths that throb in time with the music ---- */
+const buildSubs: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const T = total(e);
+  const rng = e.rng("subs");
+  const bus = e.bus("subs", { rev: 0.05, dly: 0 });
+
+  // overall level follows the arc, but the sub never disappears completely
+  const lvl = gainNode(ctx, 0);
+  sweepParam(
+    lvl.gain,
+    0,
+    T,
+    (x) => 0.25 + 0.75 * Math.pow(score.intensity(x * T), 1.1),
+    512,
+  );
+  lvl.connect(bus);
+
+  // the pump: a cosine through a throb shaper. It peaks exactly on the beat, and the
+  // rate only ever changes on a bar line, so it stays locked to the grid.
+  const wave = cosineWave(ctx);
+  const lfo = ctx.createOscillator();
+  lfo.setPeriodicWave(wave);
+  const rateAt = (I: number) => (I < 0.3 ? 0.5 : I < 0.62 ? 1 : 2) / score.beat;
+  lfo.frequency.value = rateAt(score.intensity(0));
+  for (const c of score.chords)
+    if (c.index > 0)
+      lfo.frequency.setValueAtTime(rateAt(score.intensity(c.start)), c.start);
+  const throb = throbShaper(ctx, 2);
+  lfo.connect(throb);
+
+  const pump = gainNode(ctx, 0.12);
+  gainNode(ctx, 0.88).connect(pump.gain);
+  throb.connect(pump.gain);
+  pump.connect(lvl);
+
+  // the sub itself: two sines a few cents apart (they slowly beat against each other),
+  // a triangle an octave up for body, and a saw whose filter opens with every pulse
+  const subMidi = (bass: number) => {
+    let m = bass;
+    while (m > 40) m -= 12;
+    while (m < 28) m += 12;
+    return m;
+  };
+  const nodes: AudioScheduledSourceNode[] = [lfo];
+  const pitched: OscillatorNode[] = [];
+  const add = (
+    type: OscillatorType,
+    offset: number,
+    det: number,
+    lv: number,
+    to: AudioNode,
+  ) => {
+    const o = oscNode(
+      ctx,
+      type,
+      midiToHz(subMidi(score.chords[0].bass) + offset),
+      det,
+    );
+    o.connect(gainNode(ctx, lv)).connect(to);
+    o.start(0);
+    nodes.push(o);
+    pitched.push(o);
+    return o;
+  };
+  add("sine", 0, -9, 0.5, pump);
+  add("sine", 0, 9, 0.5, pump);
+  add("triangle", 12, 0, 0.18, pump);
+  const sawLp = filterNode(ctx, "lowpass", 90, 1.4);
+  const sawDirt = shaperNode(ctx, tanhCurve(1.6 + 1.6 * s.grit));
+  const sawO = add("sawtooth", 12, 4, 0.22, sawLp);
+  void sawO;
+  sawLp.connect(sawDirt).connect(pump);
+  throb.connect(gainNode(ctx, 260 * e.bright)).connect(sawLp.frequency);
+
+  // the pitch glides to the bass of every chord
+  const offsets = [0, 0, 12, 12];
+  for (const c of score.chords) {
+    if (c.index === 0) continue;
+    pitched.forEach((o, i) =>
+      o.frequency.setTargetAtTime(
+        midiToHz(subMidi(c.bass) + offsets[i]),
+        c.start,
+        0.35,
+      ),
+    );
+  }
+
+  // a second, wider throb in dotted rhythm (it drifts against the beat) once the piece builds
+  const poly = gainNode(ctx, 0);
+  sweepParam(
+    poly.gain,
+    0,
+    T,
+    (x) => {
+      const I = score.intensity(x * T);
+      return 0.55 * Math.pow(clamp((I - 0.35) / 0.3, 0, 1), 1.2);
+    },
+    256,
+  );
+  const polyLfo = ctx.createOscillator();
+  polyLfo.setPeriodicWave(wave);
+  polyLfo.frequency.value = 0.75 / score.beat;
+  const polyThrob = throbShaper(ctx, 2.6);
+  const polyPump = gainNode(ctx, 0.08);
+  gainNode(ctx, 0.92).connect(polyPump.gain);
+  polyLfo.connect(polyThrob).connect(polyPump.gain);
+  const polyLp = filterNode(ctx, "lowpass", 330 * e.bright + 60, 0.9);
+  polyLp.connect(polyPump).connect(poly).connect(lvl);
+  const polyOscs: OscillatorNode[] = [];
+  for (const [det, pan] of [
+    [-12, -0.35],
+    [12, 0.35],
+  ] as Array<[number, number]>) {
+    const o = oscNode(
+      ctx,
+      "sawtooth",
+      midiToHz(subMidi(score.chords[0].bass) + 12),
+      det,
+    );
+    o.connect(panNode(ctx, pan)).connect(gainNode(ctx, 0.28)).connect(polyLp);
+    o.start(0);
+    nodes.push(o);
+    polyOscs.push(o);
+  }
+  polyLfo.start(0);
+  nodes.push(polyLfo);
+  for (const c of score.chords) {
+    if (c.index === 0) continue;
+    for (const o of polyOscs)
+      o.frequency.setTargetAtTime(
+        midiToHz(subMidi(c.bass) + 12),
+        c.start,
+        0.35,
+      );
+  }
+  stopAt(nodes, T);
+
+  // the big moments: a sub inhales, then drops away
+  for (const a of score.arrivals) {
+    if (a.strength < 0.55 || a.t > score.duration - 0.5) continue;
+    const dur = Math.min(2.6, a.t - 0.2);
+    if (dur > 0.8)
+      subSuck(ctx, bus, { t: a.t - dur, dur, level: 0.5 * a.strength });
+    subDrop(
+      ctx,
+      bus,
+      a.t,
+      clamp(a.strength, 0.5, 1) * (0.85 + 0.15 * rng.next()),
+    );
+  }
+};
+
+/* ---- choir: ghostly voices, swells not tunes ---- */
+const buildChoir: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const rng = e.rng("choir");
+  const bus = e.bus("choir", { rev: 0.9, dly: 0.25, shim: 0.6 });
+  const vowels = VOWEL_NAMES;
+  for (const c of score.chords) {
+    const I = score.intensity(c.start + c.dur / 2);
+    if (c.index > 0 && !rng.chance(0.35 + 0.65 * I)) continue;
+    const dur = c.dur * 1.15;
+    const t = Math.max(0, c.start - c.dur * 0.05);
+    const from = rng.pick(vowels);
+    let to = rng.pick(vowels);
+    if (to === from) to = vowels[(vowels.indexOf(from) + 2) % vowels.length];
+    const fifth = c.pcs.length > 2 ? c.pcs[2] : c.pcs[0];
+    const voices: Array<[number, number, number]> = [
+      [nearestMidi(c.pcs[0], 52), -0.5, 1],
+      [nearestMidi(fifth, 59), 0.5, 0.8],
+      [nearestMidi(c.pcs[0], 64), -0.15, 0.7],
+      [nearestMidi(c.pcs[1] ?? c.pcs[0], 71), 0.3, 0.45],
+    ];
+    voices.forEach(([midi, pan, w], i) => {
+      if (i === 3 && I < 0.45) return;
+      choirVoice(
+        ctx,
+        bus,
+        {
+          t: t + rng.range(0, 0.6),
+          dur,
+          midi,
+          level: 0.2 * w * (0.5 + 0.6 * I),
+          from,
+          to,
+          pan: pan * (0.6 + 0.4 * e.s.motion),
+        },
+        rng,
+      );
+    });
+  }
+};
+
+/* ---- ether: drifting glass clouds, no melody ---- */
+const buildEther: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("ether");
+  const bus = e.bus("ether", { rev: 0.8, dly: 0.3, shim: 0.7 });
+  let t = rng.range(0, 3);
+  while (t < score.duration - 4) {
+    const I = score.intensity(t);
+    const c = e.chordAt(t);
+    const dur = rng.range(14, 26);
+    const pc = rng.pick([
+      c.pcs[0],
+      c.pcs[0],
+      c.pcs[1] ?? c.pcs[0],
+      c.pcs[2] ?? c.pcs[0],
+    ]);
+    etherCloud(
+      ctx,
+      bus,
+      {
+        t,
+        dur,
+        base: midiToHz(nearestMidi(pc, 66)),
+        level: 0.5 * (0.55 + 0.5 * I),
+        partials: I > 0.5 ? 8 : 6,
+        motion: s.motion,
+      },
+      rng,
+    );
+    t += dur * 0.45 + rng.range(2, 7);
+  }
+};
+
+/* ---- shimmer: clouds of tiny sparkles ---- */
+const buildShimmer: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("shimmer");
+  const bus = e.bus("shimmer", { rev: 0.8, dly: 0.6, shim: 0.9 });
+  let t = rng.range(2, 6);
+  while (t < score.duration - 3) {
+    const I = score.intensity(t);
+    const c = e.chordAt(t);
+    const dur = rng.range(5, 12);
+    const density = 5 + 14 * I;
+    const centre = rng.range(-0.7, 0.7);
+    const width = 0.25 + 0.6 * s.motion;
+    let g = t;
+    while (g < t + dur) {
+      g += (1 / density) * rng.range(0.4, 1.6);
+      const env = bell((g - t) / dur);
+      if (!rng.chance(0.25 + 0.75 * env)) continue;
+      let hz: number;
+      if (rng.chance(0.6)) {
+        const pc = rng.pick(c.pcs);
+        hz =
+          midiToHz(84 + mod(pc - 84, 12) + 12 * rng.pick([0, 0, 1])) *
+          (1 + rng.range(-0.003, 0.003));
+      } else hz = rng.range(2200, 9000);
+      grain(ctx, bus, {
+        t: g,
+        hz,
+        dur: rng.range(0.35, 1.6),
+        level: 0.1 * (0.4 + 0.6 * env) * (0.6 + 0.6 * I),
+        pan: clamp(centre + rng.range(-width, width), -1, 1),
+        wave: rng.chance(0.25) ? "triangle" : "sine",
+      });
+    }
+    t += dur * 0.6 + rng.range(4, 14) * (1.3 - I);
+  }
+};
+
+/* ---- tides: wind breathing through pipes tuned to the chords ---- */
+const buildTides: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const T = total(e);
+  const rng = e.rng("tides");
+  const bus = e.bus("tides", { rev: 0.7, dly: 0.1, shim: 0.25 });
+  const lvl = gainNode(ctx, 0);
+  sweepParam(lvl.gain, 0, T, (x) => dyn(score.intensity(x * T)), 512);
+  lvl.connect(bus);
+  // harmonics of the bass: root, fifth, ninth, fifth: open and un-tuneful
+  const harmonics = [4, 6, 9, 12];
+  const rates = [0.043, 0.061, 0.083, 0.052];
+  const pans = [-0.6, 0.55, -0.2, 0.25];
+  harmonics.forEach((k, i) => {
+    breathPipe(
+      ctx,
+      lvl,
+      {
+        t: 0,
+        dur: T,
+        schedule: score.chords.map((c) => ({
+          t: c.start,
+          hz: midiToHz(c.bass) * k,
+        })),
+        q: 38,
+        level: 0.5 * (i === 3 ? 0.7 : 1),
+        rate: rates[i],
+        pan: pans[i],
+      },
+      rng,
+    );
+  });
 };
 
 /* ---- braams: giant brass hits ---- */
@@ -973,9 +1413,14 @@ const buildAir: LayerBuilder = (e) => {
 const BUILDERS: Record<LayerId, LayerBuilder> = {
   pads: buildPads,
   drone: buildDrone,
+  subs: buildSubs,
   pulse: buildPulse,
   motif: buildMotif,
   bells: buildBells,
+  choir: buildChoir,
+  ether: buildEther,
+  shimmer: buildShimmer,
+  tides: buildTides,
   braams: buildBraams,
   impacts: buildImpacts,
   risers: buildRisers,
@@ -1007,6 +1452,10 @@ export function buildGraph(
       if (o.rev > 0)
         inp.connect(gainNode(ctx, o.rev * m.sendScale)).connect(m.revIn);
       if (o.dly > 0) inp.connect(gainNode(ctx, o.dly)).connect(m.dlyIn);
+      if (o.shim && m.shimIn)
+        inp
+          .connect(gainNode(ctx, o.shim * (0.4 + 0.6 * m.sendScale)))
+          .connect(m.shimIn);
       return inp;
     },
     chordAt: (t) =>

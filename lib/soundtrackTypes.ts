@@ -7,9 +7,14 @@ import { clamp } from "@/lib/soundtrackMath";
 export const LAYER_IDS = [
   "pads",
   "drone",
+  "subs",
   "pulse",
   "motif",
   "bells",
+  "choir",
+  "ether",
+  "shimmer",
+  "tides",
   "braams",
   "impacts",
   "risers",
@@ -37,6 +42,12 @@ export const LAYERS: ReadonlyArray<{
     blurb: "A low pedal tone and a bass that follows the chords",
   },
   {
+    id: "subs",
+    label: "Pulsing subs",
+    blurb:
+      "Sub synths that throb in time, beating pairs, plus sub drops and inhales at the big moments",
+  },
+  {
     id: "pulse",
     label: "Pulse",
     blurb: "The driving ostinato: arpeggio, octaves, heartbeat or sequencer",
@@ -50,6 +61,28 @@ export const LAYERS: ReadonlyArray<{
     id: "bells",
     label: "Glass & bells",
     blurb: "Sparse, high, ghostly plinks lost in the echo",
+  },
+  {
+    id: "choir",
+    label: "Ghost choir",
+    blurb: "Wordless, breathy voices that bloom and fade: texture, not a tune",
+  },
+  {
+    id: "ether",
+    label: "Ether",
+    blurb:
+      "Shimmering glass clouds that drift and breathe, with no melody at all",
+  },
+  {
+    id: "shimmer",
+    label: "Shimmer",
+    blurb: "A swarm of tiny sparkles that thickens and thins in the dark",
+  },
+  {
+    id: "tides",
+    label: "Tides",
+    blurb:
+      "Breathing wind-pipes tuned to the chords, slowly rising and falling",
   },
   {
     id: "braams",
@@ -143,7 +176,15 @@ export const ARC_OPTIONS: ReadonlyArray<{
   },
 ];
 
-export type MotifVoice = "piano" | "bell" | "synth";
+export type MotifVoice =
+  | "piano"
+  | "bell"
+  | "synth"
+  | "cello"
+  | "musicbox"
+  | "kalimba"
+  | "flute"
+  | "voice";
 export const MOTIF_VOICES: ReadonlyArray<{
   id: MotifVoice;
   label: string;
@@ -152,6 +193,19 @@ export const MOTIF_VOICES: ReadonlyArray<{
   { id: "piano", label: "Felt piano", blurb: "Soft, slightly out of tune" },
   { id: "bell", label: "Glass bell", blurb: "FM music box and glass" },
   { id: "synth", label: "Warm lead", blurb: "A slow, singing synth horn" },
+  { id: "cello", label: "Solo cello", blurb: "Bowed, woody and mournful" },
+  {
+    id: "musicbox",
+    label: "Music box",
+    blurb: "Plucked metal tines, a little sour",
+  },
+  { id: "kalimba", label: "Kalimba", blurb: "Soft, woody thumb piano" },
+  { id: "flute", label: "Breathy flute", blurb: "Airy, lonely and cold" },
+  {
+    id: "voice",
+    label: "Ghost voice",
+    blurb: "One wordless voice, oo into ah",
+  },
 ];
 
 export type PulseStyle = "arp" | "octaves" | "heartbeat" | "sequencer";
@@ -268,7 +322,19 @@ const layers = (
   return out;
 };
 
-export type PresetId = "zimmer" | "ghosts" | "blackmesa" | "heist" | "drift";
+export type PresetId =
+  | "zimmer"
+  | "ghosts"
+  | "blackmesa"
+  | "heist"
+  | "drift"
+  | "ether"
+  | "cello"
+  | "musicbox"
+  | "neon"
+  | "kalimba"
+  | "frozen"
+  | "spectral";
 
 /** Settings that belong to the person, not to a style: a preset never changes them. */
 export type KeptSettings = Pick<
@@ -316,6 +382,11 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         risers: 0.6,
         movers: 0.25,
         air: 0.25,
+        subs: 0.6,
+        choir: 0.4,
+        ether: 0.3,
+        shimmer: 0.25,
+        tides: 0.25,
       }),
       space: 0.75,
       grit: 0.15,
@@ -349,6 +420,11 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         movers: 0.25,
         whispers: 0.1,
         air: 0.6,
+        subs: 0.35,
+        choir: 0.2,
+        ether: 0.5,
+        shimmer: 0.3,
+        tides: 0.45,
       }),
       space: 0.65,
       grit: 0.75,
@@ -383,6 +459,11 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         movers: 0.9,
         whispers: 0.45,
         air: 0.65,
+        subs: 0.8,
+        choir: 0.3,
+        ether: 0.55,
+        shimmer: 0.15,
+        tides: 0.5,
       }),
       space: 0.8,
       grit: 0.55,
@@ -413,6 +494,11 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         risers: 0.9,
         movers: 0.5,
         air: 0.2,
+        subs: 0.9,
+        choir: 0.35,
+        ether: 0.15,
+        shimmer: 0.2,
+        tides: 0.1,
       }),
       space: 0.65,
       grit: 0.3,
@@ -443,11 +529,258 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         movers: 0.7,
         whispers: 0.6,
         air: 0.5,
+        subs: 0.35,
+        choir: 0.7,
+        ether: 0.85,
+        shimmer: 0.6,
+        tides: 0.7,
       }),
       space: 1,
       grit: 0.1,
       darkness: 0.3,
       motion: 0.7,
+    },
+  },
+  {
+    id: "ether",
+    label: "Pulse & ether",
+    tag: "Dark ambient, pulsing and ethereal",
+    blurb:
+      "A deep sub that throbs like a slow heart under drifting glass clouds, a ghost choir, breathing wind-pipes and a haze of sparkles.",
+    settings: {
+      keyRoot: 2,
+      mode: "dorian",
+      tempo: 60,
+      arc: "slowburn",
+      motifVoice: "bell",
+      pulseStyle: "heartbeat",
+      layers: layers({
+        pads: 0.7,
+        drone: 0.5,
+        pulse: 0.3,
+        motif: 0.3,
+        bells: 0.35,
+        impacts: 0.3,
+        risers: 0.4,
+        movers: 0.5,
+        whispers: 0.35,
+        air: 0.35,
+        subs: 1,
+        choir: 0.7,
+        ether: 0.9,
+        shimmer: 0.5,
+        tides: 0.6,
+      }),
+      space: 0.9,
+      grit: 0.2,
+      darkness: 0.4,
+      motion: 0.8,
+    },
+  },
+  {
+    id: "cello",
+    label: "Cello lament",
+    tag: "Arrival / Richter style",
+    blurb:
+      "A single bowed cello sings a grieving theme over soft pads, a slow heartbeat and a far-off choir, then everything fades away.",
+    settings: {
+      keyRoot: 2,
+      mode: "minor",
+      tempo: 54,
+      arc: "elegy",
+      motifVoice: "cello",
+      pulseStyle: "heartbeat",
+      layers: layers({
+        pads: 0.8,
+        drone: 0.5,
+        pulse: 0.12,
+        motif: 1,
+        bells: 0.1,
+        risers: 0.15,
+        air: 0.2,
+        subs: 0.2,
+        choir: 0.35,
+        ether: 0.25,
+        shimmer: 0.1,
+        tides: 0.3,
+      }),
+      space: 0.85,
+      grit: 0.3,
+      darkness: 0.35,
+      motion: 0.4,
+    },
+  },
+  {
+    id: "musicbox",
+    label: "Haunted lullaby",
+    tag: "Horror nursery style",
+    blurb:
+      "A tinkling music box plays a theme that is not quite right, while whispers, scrapes and cold air creep in around it.",
+    settings: {
+      keyRoot: 7,
+      mode: "harmonicMinor",
+      tempo: 72,
+      arc: "unease",
+      motifVoice: "musicbox",
+      pulseStyle: "arp",
+      layers: layers({
+        pads: 0.4,
+        drone: 0.5,
+        pulse: 0.2,
+        motif: 0.9,
+        bells: 0.35,
+        impacts: 0.2,
+        risers: 0.3,
+        scrapes: 0.15,
+        movers: 0.3,
+        whispers: 0.5,
+        air: 0.45,
+        subs: 0.2,
+        choir: 0.2,
+        ether: 0.35,
+        shimmer: 0.2,
+        tides: 0.3,
+      }),
+      space: 0.8,
+      grit: 0.55,
+      darkness: 0.5,
+      motion: 0.6,
+    },
+  },
+  {
+    id: "neon",
+    label: "Neon pulse",
+    tag: "Synthwave / Blade Runner style",
+    blurb:
+      "A hard sequencer line, a deep throbbing sub and a singing synth lead under a night sky of glassy shimmer.",
+    settings: {
+      keyRoot: 9,
+      mode: "dorian",
+      tempo: 84,
+      arc: "crescendo",
+      motifVoice: "synth",
+      pulseStyle: "sequencer",
+      layers: layers({
+        pads: 0.7,
+        drone: 0.4,
+        pulse: 0.8,
+        motif: 0.7,
+        bells: 0.15,
+        braams: 0.3,
+        impacts: 0.5,
+        risers: 0.5,
+        movers: 0.4,
+        air: 0.2,
+        subs: 0.9,
+        choir: 0.3,
+        ether: 0.35,
+        shimmer: 0.3,
+      }),
+      space: 0.65,
+      grit: 0.35,
+      darkness: 0.3,
+      motion: 0.7,
+    },
+  },
+  {
+    id: "kalimba",
+    label: "Kalimba dawn",
+    tag: "Warm and hopeful",
+    blurb:
+      "A soft kalimba theme over open pads and a gentle arpeggio, brightening into a sunrise of shimmer.",
+    settings: {
+      keyRoot: 5,
+      mode: "major",
+      tempo: 76,
+      arc: "crescendo",
+      motifVoice: "kalimba",
+      pulseStyle: "arp",
+      layers: layers({
+        pads: 0.75,
+        drone: 0.3,
+        pulse: 0.5,
+        motif: 0.9,
+        bells: 0.35,
+        air: 0.3,
+        subs: 0.15,
+        choir: 0.3,
+        ether: 0.3,
+        shimmer: 0.35,
+        tides: 0.3,
+      }),
+      space: 0.75,
+      grit: 0.2,
+      darkness: 0.15,
+      motion: 0.6,
+    },
+  },
+  {
+    id: "frozen",
+    label: "Frozen forest",
+    tag: "Cold wind, lone flute",
+    blurb:
+      "A lone flute calls across a frozen landscape of breathing wind, whispers and slow, icy drifting clouds.",
+    settings: {
+      keyRoot: 4,
+      mode: "dorian",
+      tempo: 58,
+      arc: "slowburn",
+      motifVoice: "flute",
+      pulseStyle: "heartbeat",
+      layers: layers({
+        pads: 0.6,
+        drone: 0.6,
+        motif: 0.9,
+        bells: 0.2,
+        risers: 0.2,
+        movers: 0.4,
+        whispers: 0.4,
+        air: 0.6,
+        subs: 0.3,
+        choir: 0.25,
+        ether: 0.5,
+        shimmer: 0.3,
+        tides: 0.8,
+      }),
+      space: 0.9,
+      grit: 0.3,
+      darkness: 0.45,
+      motion: 0.8,
+    },
+  },
+  {
+    id: "spectral",
+    label: "Spectral choir",
+    tag: "Sacred and eerie",
+    blurb:
+      "One ghostly voice sings over a wall of wordless choir, breathing pipes and glass clouds, ending in a distant, sacred hush.",
+    settings: {
+      keyRoot: 11,
+      mode: "phrygian",
+      tempo: 50,
+      arc: "slowburn",
+      motifVoice: "voice",
+      pulseStyle: "heartbeat",
+      layers: layers({
+        pads: 0.6,
+        drone: 0.7,
+        motif: 0.85,
+        bells: 0.2,
+        braams: 0.2,
+        impacts: 0.25,
+        risers: 0.4,
+        whispers: 0.3,
+        air: 0.3,
+        subs: 0.5,
+        choir: 0.9,
+        ether: 0.8,
+        shimmer: 0.5,
+        tides: 0.7,
+      }),
+      space: 1,
+      grit: 0.15,
+      darkness: 0.4,
+      motion: 0.8,
     },
   },
 ];
