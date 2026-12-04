@@ -423,15 +423,33 @@ const buildDrone: LayerBuilder = (e) => {
 };
 
 /* ---- pulse: the ostinato ---- */
+const PULSE_TRIM: Record<SoundtrackSettings["pulseStyle"], number> = {
+  arp: 1,
+  octaves: 1,
+  heartbeat: 1,
+  sequencer: 1,
+  triplets: 0.76,
+  ostinato: 1.1,
+  tolling: 0.6,
+  gallop: 1,
+};
+
 const buildPulse: LayerBuilder = (e) => {
   const { ctx, score, s } = e;
   const rng = e.rng("pulse");
   const style = s.pulseStyle;
   const crushed = style === "sequencer" && s.grit > 0.45;
-  const bus = e.bus("pulse", {
-    rev: 0.25,
-    dly: style === "heartbeat" ? 0.05 : 0.45,
+  const layerBus = e.bus("pulse", {
+    rev: style === "tolling" ? 0.6 : 0.25,
+    dly: style === "heartbeat" ? 0.05 : style === "tolling" ? 0.6 : 0.45,
   });
+  // the newer styles differ in loudness; the older ones are the reference
+  let bus: AudioNode = layerBus;
+  if (PULSE_TRIM[style] !== 1) {
+    const trim = gainNode(ctx, PULSE_TRIM[style]);
+    trim.connect(layerBus);
+    bus = trim;
+  }
   let out: AudioNode = bus;
   if (crushed) {
     const c = shaperNode(ctx, crushCurve(6 - Math.round(s.grit * 2)), "none");
@@ -451,7 +469,14 @@ const buildPulse: LayerBuilder = (e) => {
     return;
   }
 
-  const stepLen = style === "sequencer" ? score.beat / 4 : score.beat / 2;
+  const stepLen =
+    style === "sequencer" || style === "gallop"
+      ? score.beat / 4
+      : style === "triplets"
+        ? score.beat / 3
+        : style === "tolling"
+          ? score.beat * 2
+          : score.beat / 2;
   const arpPat = rng.pick([
     [0, 1, 2, 1, 0, 1, 2, 3],
     [0, 2, 1, 2, 0, 2, 1, 3],
@@ -466,7 +491,13 @@ const buildPulse: LayerBuilder = (e) => {
   for (let t = 0; t < score.duration; t += stepLen, step++) {
     const c = e.chordAt(t);
     const I = score.intensity(t);
-    const vel = gate(t, style === "sequencer" ? 0.05 : 0.14, 0.55);
+    const vel = gate(
+      t,
+      style === "sequencer" || style === "gallop" || style === "tolling"
+        ? 0.05
+        : 0.14,
+      style === "tolling" ? 0.4 : 0.55,
+    );
     if (vel < 0.05) continue;
 
     if (style === "arp") {
@@ -490,6 +521,66 @@ const buildPulse: LayerBuilder = (e) => {
         vel: vel * (step % 8 === 0 ? 1 : 0.75),
         dur: score.beat * 0.55,
         cutoff: 1500 * e.bright * (0.45 + I),
+        wave: "sawtooth",
+      });
+    } else if (style === "triplets") {
+      // soft rolling threes up and back through the chord
+      const tones: number[] = [];
+      for (let m = 46; m <= 86; m++) if (c.pcs.includes(m % 12)) tones.push(m);
+      let base = tones.findIndex((m) => m >= 55);
+      if (base < 0) base = 0;
+      const idx = clamp(
+        base + [0, 1, 2, 3, 2, 1][step % 6],
+        0,
+        tones.length - 1,
+      );
+      pluck(ctx, out, {
+        t,
+        midi: tones[idx],
+        vel: vel * (step % 3 === 0 ? 1 : 0.7),
+        dur: score.beat * 0.7,
+        cutoff: 2200 * e.bright * (0.5 + I),
+        wave: "triangle",
+        pan: [-0.25, 0, 0.25][step % 3],
+      });
+    } else if (style === "ostinato") {
+      // a three-note figure over a four-beat bar: it keeps slipping out of phase
+      const tones: number[] = [];
+      for (let m = 46; m <= 86; m++) if (c.pcs.includes(m % 12)) tones.push(m);
+      let base = tones.findIndex((m) => m >= 57);
+      if (base < 0) base = 0;
+      const idx = clamp(base + [0, 1, 2][step % 3], 0, tones.length - 1);
+      pluck(ctx, out, {
+        t,
+        midi: tones[idx],
+        vel: vel * (step % 3 === 0 ? 1 : 0.72),
+        dur: score.beat * 0.45,
+        cutoff: 3000 * e.bright * (0.5 + I),
+        wave: "triangle",
+        pan: step % 2 ? 0.2 : -0.2,
+      });
+    } else if (style === "tolling") {
+      // one deep note every two beats, alternating root and fifth, ringing long
+      pluck(ctx, out, {
+        t,
+        midi: c.bass + (step % 2 ? 19 : 12),
+        vel: vel * 0.9,
+        dur: score.beat * 3.2,
+        cutoff: 1300 * e.bright * (0.5 + I),
+        wave: "sine",
+        pan: step % 2 ? 0.15 : -0.15,
+      });
+    } else if (style === "gallop") {
+      // short-short-long charge: hits on the 1, the "and" and the "a" of every beat
+      const pos = step % 4;
+      if (pos === 1) continue;
+      const fifth = Math.floor(step / 4) % 2 === 1 && pos === 3;
+      pluck(ctx, out, {
+        t,
+        midi: c.bass + 12 + (fifth ? 7 : 0),
+        vel: vel * (pos === 0 ? 1 : pos === 2 ? 0.7 : 0.85),
+        dur: stepLen * 0.8,
+        cutoff: 1700 * e.bright * (0.45 + I),
         wave: "sawtooth",
       });
     } else {

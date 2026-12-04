@@ -208,7 +208,15 @@ export const MOTIF_VOICES: ReadonlyArray<{
   },
 ];
 
-export type PulseStyle = "arp" | "octaves" | "heartbeat" | "sequencer";
+export type PulseStyle =
+  | "arp"
+  | "octaves"
+  | "heartbeat"
+  | "sequencer"
+  | "triplets"
+  | "ostinato"
+  | "tolling"
+  | "gallop";
 export const PULSE_STYLES: ReadonlyArray<{
   id: PulseStyle;
   label: string;
@@ -225,6 +233,26 @@ export const PULSE_STYLES: ReadonlyArray<{
     id: "sequencer",
     label: "Sequencer",
     blurb: "Gritty sixteenth-note machine line",
+  },
+  {
+    id: "triplets",
+    label: "Triplets",
+    blurb: "Soft, rocking rolls of three",
+  },
+  {
+    id: "ostinato",
+    label: "Minimalist",
+    blurb: "A short figure that slowly slips against the beat",
+  },
+  {
+    id: "tolling",
+    label: "Tolling",
+    blurb: "Single deep notes, far apart, like a distant bell",
+  },
+  {
+    id: "gallop",
+    label: "Gallop",
+    blurb: "A driving da-da-dum charge",
   },
 ];
 
