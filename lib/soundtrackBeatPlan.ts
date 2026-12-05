@@ -113,11 +113,17 @@ function thin(p: Pattern): Pattern {
 }
 
 interface StyleDef {
-  /** The groove of the style (tier 1). */
+  /** The groove of the style (tier 1). Everything else is built on this, never replaces it. */
   base: Pattern;
-  /** Added on top at tier 2. */
+  /**
+   * Hits that make the groove "turn" every SECOND bar at the steady level (a snare that
+   * answers once per two bars, say). From the driving tier on they play EVERY bar: that
+   * is the main way the beat gets heavier without changing its pulse.
+   */
+  turn: Pattern;
+  /** Added at tier 2. Only on the eighth-note grid (even steps) so the pulse stays clear. */
   drive: Pattern;
-  /** Added on top of that at tier 3. */
+  /** Added at tier 3. Also only on the eighth-note grid, and never a gallop of sixteenths. */
   peak: Pattern;
   /** What the style plays in its fills. */
   fill: FillKind;
@@ -132,18 +138,14 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
           clank: { 8: 0.95 },
           tick: { 0: 0.4, 4: 0.3, 7: 0.2, 8: 0.4, 12: 0.3, 14: 0.2 },
         }),
-        drive: P({
-          kick: { 10: 0.6 },
-          snare: { 8: 0.7 },
-          tom: { 14: 0.5 },
-          tick: S(0.2, 2, 10),
-        }),
+        turn: P({ snare: { 8: 0.7 } }),
+        drive: P({ kick: { 10: 0.6 }, tom: { 14: 0.5 } }),
         peak: P({
-          kick: { 3: 0.55, 6: 0.8, 11: 0.6 },
-          snare: { 8: 1, 15: 0.5 },
-          tom: { 12: 0.7, 14: 0.8 },
+          snare: { 8: 1 },
+          kick: { 4: 0.6 },
+          clank: { 0: 0.8 },
+          tom: { 12: 0.7 },
           hiss: S(0.4, 4, 12),
-          tick: every(0.3, 0, 2),
         }),
         fill: "tom",
       };
@@ -160,14 +162,10 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
           clank: { 12: 0.8 },
           tick,
         }),
-        drive: P({
-          kick: S(0.4, 2, 10),
-          snare: { 4: 0.55, 12: 0.65 },
-          tom: { 15: 0.5 },
-        }),
+        turn: P({ snare: { 12: 0.65 } }),
+        drive: P({ tom: { 14: 0.5 } }),
         peak: P({
-          kick: S(0.6, 2, 6, 10, 14),
-          snare: { 4: 0.9, 12: 1 },
+          snare: { 12: 1 },
           clank: { 0: 0.8, 8: 0.8 },
           hiss: S(0.4, 2, 6, 10, 14),
         }),
@@ -182,17 +180,11 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
           hiss: S(0.35, 2, 6, 10, 14),
           tick: every(0.22, 0, 2),
         }),
-        drive: P({
-          kick: S(0.5, 7, 15),
-          clank: { 6: 0.5, 14: 0.6 },
-          tom: { 15: 0.5 },
-          tick: S(0.15, 1, 3, 5, 7, 9, 11, 13, 15),
-        }),
+        turn: P({ clank: { 14: 0.6 } }),
+        drive: P({ clank: { 6: 0.5, 14: 0.6 }, tom: { 14: 0.4 } }),
         peak: P({
-          kick: S(0.6, 2, 6, 10, 14),
-          snare: { 7: 0.4, 15: 0.5 },
           clank: { 0: 0.85, 8: 0.85 },
-          tick: every(0.3, 0, 1),
+          snare: { 4: 1, 12: 1 },
           hiss: S(0.45, 0, 4, 8, 12),
         }),
         fill: "burst",
@@ -205,16 +197,12 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
           clank: { 8: 0.9 },
           tick: S(0.2, 2, 6, 10, 14),
         }),
-        drive: P({
-          kick: { 3: 0.5 },
-          tom: { 6: 0.6, 11: 0.6, 15: 0.5 },
-          snare: { 8: 0.7 },
-        }),
+        turn: P({ snare: { 8: 0.7 } }),
+        drive: P({ tom: { 6: 0.6, 10: 0.5 } }),
         peak: P({
-          kick: { 2: 0.6, 5: 0.5, 14: 0.7 },
-          tom: { 2: 0.5, 3: 0.5, 7: 0.6, 9: 0.6, 13: 0.7, 15: 0.8 },
-          snare: { 8: 1, 12: 0.8 },
-          clank: { 0: 0.9, 4: 0.7, 12: 0.8 },
+          snare: { 8: 1 },
+          clank: { 0: 0.9 },
+          kick: { 14: 0.7 },
         }),
         fill: "tom",
       };
@@ -226,14 +214,11 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
           clank: { 0: 0.6 },
           tick: S(0.3, 0, 4, 8, 12),
         }),
-        drive: P({
-          kick: S(0.5, 6, 14),
-          snare: S(0.3, 2, 3, 10, 11),
-          tom: { 8: 0.6 },
-        }),
+        turn: P({ tom: { 8: 0.6 } }),
+        drive: P({ kick: S(0.5, 6, 14), tom: { 8: 0.6 } }),
         peak: P({
-          kick: { 2: 0.6, 4: 0.8, 10: 0.6, 12: 0.8 },
-          snare: { 4: 1, 12: 1, ...S(0.35, 1, 5, 9, 13) },
+          kick: { 4: 0.7, 12: 0.7 },
+          snare: { 4: 1, 12: 1 },
           clank: { 8: 0.85 },
           hiss: S(0.4, 2, 10),
         }),
@@ -250,16 +235,12 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
           clank: { 14: 0.6 },
           tick: { ...S(0.25, 2, 6, 11, 14), ...S(0.14, ...glitch) },
         }),
-        drive: P({
-          kick: S(0.5, 2, 8, 15),
-          snare: { 7: 0.35, 15: 0.4 },
-          hiss: S(0.3, 5, 13),
-        }),
+        turn: P({ tom: { 14: 0.6 } }),
+        drive: P({ kick: S(0.5, 2, 8), hiss: S(0.3, 6, 14) }),
         peak: P({
-          kick: S(0.6, 5, 11),
-          snare: { 4: 1, 12: 1, 10: 0.5 },
-          tom: { 14: 0.7, 15: 0.7 },
+          snare: { 4: 1, 12: 1 },
           clank: { 0: 0.85, 8: 0.7 },
+          tom: { 14: 0.7 },
         }),
         fill: "burst",
       };
@@ -272,14 +253,12 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
           clank: { 0: 0.7 },
           tick: every(0.3, 0, 2),
         }),
-        drive: P({
-          kick: { 4: 0.6, 6: 0.5, 12: 0.6, 14: 0.5 },
-          snare: S(0.3, 7, 15),
-        }),
+        turn: P({ tom: { 14: 0.6 } }),
+        drive: P({ kick: { 4: 0.6, 12: 0.6 } }),
         peak: P({
-          kick: S(0.45, 1, 3, 5, 7, 9, 11, 13, 15),
+          kick: S(0.5, 6, 14),
           snare: { 4: 1, 12: 1 },
-          tom: { 14: 0.7, 15: 0.8 },
+          tom: { 14: 0.8 },
           hiss: S(0.4, 2, 6, 10, 14),
         }),
         fill: "roll",
@@ -304,15 +283,13 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
           P({ kick: { 0: 1, 10: 0.7 }, clank: { 4: 0.85, 12: 0.9 } }),
           tick,
         ),
-        drive: P({
-          kick: { 6: 0.55, 14: 0.5 },
-          snare: { 4: 0.55, 12: 0.6 },
-          tick: S(0.2, 1, 3, 5, 7, 9, 11, 13, 15),
-        }),
+        // the snare answers once per two bars; when it gets heavy it answers every bar
+        turn: P({ snare: { 12: 0.6 } }),
+        drive: P({ kick: { 6: 0.55, 14: 0.5 } }),
         peak: P({
-          kick: { 3: 0.5, 7: 0.55, 8: 0.6 },
-          snare: { 4: 0.9, 12: 0.95, 15: 0.4 },
-          hiss: S(0.4, 2, 6, 10, 14),
+          kick: { 8: 0.7 },
+          clank: { 0: 0.7, 8: 0.8 },
+          hiss: S(0.35, 2, 6, 10, 14),
         }),
         fill: "tom",
       };
@@ -320,17 +297,29 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
   }
 }
 
-/** The four patterns of a style, one per tier: what the pattern grid draws. */
-export function tierPatterns(
+/**
+ * The patterns of a style, one per tier, as two bars each: bar 1 and bar 2. At the quiet
+ * and steady tiers the second bar "turns" (an extra hit that answers once per two bars);
+ * from the driving tier on both bars are the same, because the turn then plays every bar.
+ */
+export function tierBars(
   style: BeatStyle,
   seed: number,
-): Record<BeatTier, Pattern> {
+): Record<BeatTier, [Pattern, Pattern]> {
   return tiersOf(styleDef(style, makeRng(`${seed}:beat`)));
 }
 
-function tiersOf(d: StyleDef): Record<BeatTier, Pattern> {
-  const driving = merge(d.base, d.drive);
-  return { 0: thin(d.base), 1: d.base, 2: driving, 3: merge(driving, d.peak) };
+function tiersOf(d: StyleDef): Record<BeatTier, [Pattern, Pattern]> {
+  const quiet = thin(d.base);
+  const turned = merge(d.base, d.turn);
+  const driving = merge(turned, d.drive);
+  const climax = merge(driving, d.peak);
+  return {
+    0: [quiet, quiet],
+    1: [d.base, turned],
+    2: [driving, driving],
+    3: [climax, climax],
+  };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -401,19 +390,25 @@ const TIER_EDGES = [0.3, 0.58, 0.82];
 /** How heavy each tier is before the "climax weight" setting is applied. */
 const TIER_HEAVY: Record<BeatTier, number> = { 0: 0, 1: 0, 2: 0.4, 3: 1 };
 /** Gentle gain per tier. */
-const TIER_GAIN: Record<BeatTier, number> = { 0: 0.8, 1: 1, 2: 0.92, 3: 0.72 };
+const TIER_GAIN: Record<BeatTier, number> = { 0: 0.8, 1: 1, 2: 1, 3: 1.1 };
 
-/** The accelerating positions of a snare roll between two steps. */
-function rollPositions(from: number, to: number): number[] {
+/**
+ * The steps of the snare build before a big hit: plain eighth notes on the grid, getting
+ * louder, so the pulse never speeds up or slips. (No accelerating roll: that is what
+ * made the old beat feel out of time.)
+ */
+function buildSteps(from: number, to: number): number[] {
   const out: number[] = [];
-  const span = Math.max(1, to - from);
-  let pos = from;
-  while (pos < to - 1e-6) {
-    out.push(pos);
-    pos += lerp(2, 0.5, (pos - from) / span);
-  }
+  for (let pos = from; pos < to - 1e-6; pos += 2) out.push(pos);
   return out;
 }
+
+/** Which steps of the last beat(s) of a bar a fill uses: eighths and one sixteenth pickup. */
+const FILL_STEPS: Record<number, number[]> = {
+  2: [14],
+  4: [12, 14, 15],
+  8: [8, 10, 12, 14, 15],
+};
 
 export function planBeat(
   score: BeatScoreView,
@@ -484,7 +479,7 @@ export function planBeat(
   const moodOf = (b: number) => 0.6 + 0.4 * inten[b];
   const heavyOf = (b: number) => TIER_HEAVY[tiers[b]] * climax;
   const gainOf = (b: number) =>
-    TIER_GAIN[tiers[b]] * (1 + 0.12 * heavyOf(b)) * moodOf(b);
+    TIER_GAIN[tiers[b]] * (1 + 0.3 * heavyOf(b)) * moodOf(b);
 
   const withDynamics = dyn >= 0.15 && opts?.forceTier === undefined;
   const withFills = dyn >= 0.15;
@@ -493,7 +488,9 @@ export function planBeat(
   if (withDynamics) {
     for (const a of score.arrivals) {
       if (a.strength < 0.45) continue;
-      const g = Math.round(a.t / stepSec);
+      // The big hit is snapped to a quarter-note beat, never a stray sixteenth, so it
+      // lands in time with everything else (at most half a beat from the music's peak).
+      const g = Math.round(a.t / stepSec / 4) * 4;
       if (g < 12 || g * stepSec >= score.duration || g >= totalSteps) continue;
       const R = a.strength >= 0.7 ? 16 : 8;
       for (let i = g - R; i <= g; i++) mute[i] = 1;
@@ -502,28 +499,20 @@ export function planBeat(
       const barBefore = Math.floor((g - 1) / 16);
       if (barBefore >= 0 && barBefore !== bi) bars[barBefore].impact = true;
       const mood = moodOf(bi);
-      const roll = rollPositions(g - R, g - 2);
-      roll.forEach((pos, k) => {
-        const f = k / Math.max(1, roll.length - 1);
+      const build = buildSteps(g - R, g - 2);
+      build.forEach((pos, k) => {
+        const f = k / Math.max(1, build.length - 1);
         push({
           pos,
           voice: "snare",
-          vel: lerp(0.4, 1, Math.pow(f, 1.2)) * mood,
+          vel: lerp(0.45, 1, f) * mood,
           heavy: climax * f,
           pan: 0.12 * (k % 2 ? 1 : -1),
         });
       });
-      // the thump keeps counting the beats through the roll, so a player never loses it
-      for (let pos = g - R; pos < g - 4; pos += 4)
-        push({ pos, voice: "kick", vel: 0.8 * mood, heavy: 0, pan: 0 });
-      push({
-        pos: g - R,
-        voice: "tom",
-        vel: 0.9 * mood,
-        heavy: 0,
-        pan: -0.2,
-        hz: tomHzAt(0),
-      });
+      // the thump keeps counting the beats through the build, so a player never loses it
+      for (let pos = g - R; pos <= g - 4; pos += 4)
+        push({ pos, voice: "kick", vel: 0.85 * mood, heavy: 0, pan: 0 });
       // the landing
       const w = 0.7 + 0.3 * a.strength;
       push({ pos: g, voice: "kick", vel: 1.3 * w, heavy: climax, pan: 0 });
@@ -560,7 +549,7 @@ export function planBeat(
       }
       // the bar before the beat steps up into a heavier tier gets a roll
       if (len === 0 && tiers[b + 1] > t && tiers[b + 1] >= 2) {
-        len = 8;
+        len = 4;
         kind = "roll";
       }
       if (len === 0 || mute[b * 16 + 16 - len]) continue;
@@ -599,7 +588,7 @@ export function planBeat(
   for (const bar of bars) {
     const b = bar.index;
     const t0 = b * 16;
-    const pat = patterns[bar.tier];
+    const pat = patterns[bar.tier][b % 2];
     const heavy = heavyOf(b);
     const gain = gainOf(b);
     const chordStart = b % bpc === 0;
@@ -654,57 +643,44 @@ export function planBeat(
       });
     }
 
-    // the fill
+    // the fill: a few hits on the eighth-note grid, never a roll that speeds up
     if (bar.fill) {
-      const len = bar.fillLen;
-      const g0 = t0 + 16 - len;
-      if (bar.fill === "roll") {
-        const ps = rollPositions(g0, g0 + len);
-        ps.forEach((pos, k) => {
-          const f = k / Math.max(1, ps.length - 1);
+      const fs = FILL_STEPS[bar.fillLen] ?? [14];
+      fs.forEach((st, k) => {
+        const f = k / Math.max(1, fs.length - 1);
+        const pos = t0 + st;
+        const last = k === fs.length - 1;
+        const pan = 0.25 * (k % 2 ? 1 : -1);
+        if (bar.fill === "roll") {
           push({
             pos,
             voice: "snare",
-            vel: lerp(0.45, 1, f) * gain,
+            vel: lerp(0.55, 1, f) * gain,
             heavy,
-            pan: 0.1 * (k % 2 ? 1 : -1),
+            pan,
           });
-        });
-      } else {
-        for (let k = 0; k < len; k++) {
-          const f = k / Math.max(1, len - 1);
-          const pos = g0 + k;
-          if (bar.fill === "tom") {
-            push({
-              pos,
-              voice: "tom",
-              vel: lerp(0.6, 1, f) * gain,
-              heavy,
-              pan: 0.28 * (k % 2 ? 1 : -1),
-              hz: tomHzAt(k / len),
-            });
-            if (k === len - 1)
-              push({ pos, voice: "snare", vel: gain, heavy, pan: 0 });
-          } else {
-            push({
-              pos,
-              voice: "kick",
-              vel: lerp(0.55, 1, f) * gain,
-              heavy,
-              pan: 0,
-            });
-            push({
-              pos,
-              voice: "tick",
-              vel: 0.5 * gain,
-              heavy: 0,
-              pan: 0.3 * (k % 2 ? 1 : -1),
-            });
-            if (len >= 8 && k >= len / 2 && k % 2 === 1)
-              push({ pos, voice: "snare", vel: 0.8 * gain, heavy, pan: 0 });
-          }
+        } else if (bar.fill === "tom") {
+          push({
+            pos,
+            voice: "tom",
+            vel: lerp(0.65, 1, f) * gain,
+            heavy,
+            pan,
+            hz: tomHzAt(f),
+          });
+          if (last) push({ pos, voice: "snare", vel: gain, heavy, pan: 0 });
+        } else {
+          push({
+            pos,
+            voice: "kick",
+            vel: lerp(0.6, 1, f) * gain,
+            heavy,
+            pan: 0,
+          });
+          if (last)
+            push({ pos, voice: "snare", vel: 0.9 * gain, heavy, pan: 0 });
         }
-      }
+      });
     }
 
     // on every chord change, a low metal bell rings the new root: you hear where the harmony moves
@@ -760,6 +736,7 @@ function previewScore(
     dur: bar * 2,
     rootPc: mod(tonicPc + (i % 2 ? 7 : 0), 12),
     quality: "m" as const,
+    suffix: "m",
     pcs: [] as number[],
     bass: 33,
     step: i % 2,

@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { previewBeat, type BeatPreviewHandle } from "@/lib/soundtrackBeat";
-import { BEAT_LANES, tierPatterns } from "@/lib/soundtrackBeatPlan";
+import { BEAT_LANES, tierBars, type Pattern } from "@/lib/soundtrackBeatPlan";
 import {
   BEAT_TIERS,
   type BeatTier,
@@ -38,10 +38,12 @@ export function BeatPatternGrid({
   const handle = useRef<BeatPreviewHandle | null>(null);
 
   const patterns = useMemo(
-    () => tierPatterns(settings.beatStyle, settings.seed),
+    () => tierBars(settings.beatStyle, settings.seed),
     [settings.beatStyle, settings.seed],
   );
-  const pat = patterns[tier];
+  const [barA, barB] = patterns[tier];
+  // the second bar differs only where a hit answers once per two bars (it plays every bar when heavy)
+  const differs = JSON.stringify(barA) !== JSON.stringify(barB);
 
   const stop = () => {
     handle.current?.stop();
@@ -96,57 +98,22 @@ export function BeatPatternGrid({
       </div>
       <p className="text-xs text-muted-foreground">{BEAT_TIERS[tier].blurb}</p>
 
-      <div
-        className="overflow-x-auto"
-        role="img"
-        aria-label={`Sixteen-step pattern of the ${BEAT_TIERS[tier].label} tier`}
-      >
-        <div className="min-w-[22rem] space-y-1">
-          <div className="grid grid-cols-[3.5rem_1fr] items-center gap-2 text-[10px] text-muted-foreground">
-            <span />
-            <div className="grid grid-cols-4 gap-1.5">
-              {[1, 2, 3, 4].map((b) => (
-                <span key={b} className="pl-0.5">
-                  {b}
-                </span>
-              ))}
-            </div>
-          </div>
-          {BEAT_LANES.map((lane) => (
-            <div
-              key={lane.id}
-              className="grid grid-cols-[3.5rem_1fr] items-center gap-2"
-            >
-              <span className="text-xs text-muted-foreground">
-                {lane.label}
-              </span>
-              <div className="grid grid-cols-4 gap-1.5">
-                {[0, 1, 2, 3].map((g) => (
-                  <div key={g} className="grid grid-cols-4 gap-0.5">
-                    {[0, 1, 2, 3].map((k) => {
-                      const v = pat[lane.id][g * 4 + k];
-                      return (
-                        <span
-                          key={k}
-                          className={cn(
-                            "h-4 rounded-[3px]",
-                            v > 0 ? LANE_COLORS[lane.id] : "bg-white/[0.06]",
-                          )}
-                          style={
-                            v > 0
-                              ? { opacity: 0.3 + 0.7 * Math.min(1, v) }
-                              : undefined
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
+      <div className="space-y-3">
+        <PatternBar
+          pat={barA}
+          label={differs ? "Bar 1" : "Every bar"}
+          aria={`Sixteen-step pattern of the ${BEAT_TIERS[tier].label} tier`}
+          showBeats
+        />
+        {differs && <PatternBar pat={barB} label="Bar 2" aria="Second bar" />}
       </div>
+      {differs && (
+        <p className="text-xs text-muted-foreground">
+          Bar 2 has a hit that answers once per two bars. At the Driving and
+          Climax tiers it plays every bar, so the beat gets heavier without
+          changing its pulse.
+        </p>
+      )}
 
       <div className="flex flex-wrap gap-2">
         <Button
@@ -174,6 +141,67 @@ export function BeatPatternGrid({
         A quick taste at your tempo and key, with your Dynamics and Climax
         weight settings. It is not the finished soundtrack.
       </p>
+    </div>
+  );
+}
+
+/** One bar of a pattern: six lanes of sixteen steps, grouped by beat. */
+function PatternBar({
+  pat,
+  label,
+  aria,
+  showBeats,
+}: {
+  pat: Pattern;
+  label: string;
+  aria: string;
+  showBeats?: boolean;
+}) {
+  return (
+    <div className="overflow-x-auto" role="img" aria-label={aria}>
+      <div className="min-w-[22rem] space-y-1">
+        <div className="grid grid-cols-[3.5rem_1fr] items-center gap-2 text-[10px] text-muted-foreground">
+          <span className="font-bold">{label}</span>
+          <div className="grid grid-cols-4 gap-1.5">
+            {[1, 2, 3, 4].map((b) => (
+              <span key={b} className="pl-0.5">
+                {showBeats ? b : ""}
+              </span>
+            ))}
+          </div>
+        </div>
+        {BEAT_LANES.map((lane) => (
+          <div
+            key={lane.id}
+            className="grid grid-cols-[3.5rem_1fr] items-center gap-2"
+          >
+            <span className="text-xs text-muted-foreground">{lane.label}</span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {[0, 1, 2, 3].map((g) => (
+                <div key={g} className="grid grid-cols-4 gap-0.5">
+                  {[0, 1, 2, 3].map((k) => {
+                    const v = pat[lane.id][g * 4 + k];
+                    return (
+                      <span
+                        key={k}
+                        className={cn(
+                          "h-4 rounded-[3px]",
+                          v > 0 ? LANE_COLORS[lane.id] : "bg-white/[0.06]",
+                        )}
+                        style={
+                          v > 0
+                            ? { opacity: 0.3 + 0.7 * Math.min(1, v) }
+                            : undefined
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

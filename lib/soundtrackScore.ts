@@ -18,182 +18,24 @@ import {
   type Rng,
 } from "@/lib/soundtrackMath";
 import {
+  AUTO_PROGRESSION,
+  MODE_SCALES,
+  deriveChord,
+  progressionById,
+  progressionsForMode,
+  spellNotes,
+  type ChordQuality,
+  type ProgStep,
+} from "@/lib/soundtrackProgressions";
+import {
   TAIL_SECONDS,
   type ArcId,
-  type ModeId,
   type SoundtrackSettings,
 } from "@/lib/soundtrackTypes";
 
-export const SCALES: Record<ModeId, number[]> = {
-  minor: [0, 2, 3, 5, 7, 8, 10],
-  dorian: [0, 2, 3, 5, 7, 9, 10],
-  phrygian: [0, 1, 3, 5, 7, 8, 10],
-  lydian: [0, 2, 4, 6, 7, 9, 11],
-  major: [0, 2, 4, 5, 7, 9, 11],
-  harmonicMinor: [0, 2, 3, 5, 7, 8, 11],
-};
-
-export type ChordQuality =
-  | "m"
-  | "M"
-  | "sus2"
-  | "sus4"
-  | "m7"
-  | "madd9"
-  | "Madd9"
-  | "5"
-  | "maj7"
-  | "dim";
-
-const QUALITY: Record<ChordQuality, number[]> = {
-  m: [0, 3, 7],
-  M: [0, 4, 7],
-  sus2: [0, 2, 7],
-  sus4: [0, 5, 7],
-  m7: [0, 3, 7, 10],
-  madd9: [0, 3, 7, 2],
-  Madd9: [0, 4, 7, 2],
-  "5": [0, 7],
-  maj7: [0, 4, 7, 11],
-  dim: [0, 3, 6],
-};
-
-type Step = [semitones: number, quality: ChordQuality];
-
-const PROGRESSIONS: Record<ModeId, Step[][]> = {
-  minor: [
-    [
-      [0, "m"],
-      [8, "M"],
-      [3, "M"],
-      [10, "M"],
-    ],
-    [
-      [0, "m"],
-      [5, "m"],
-      [8, "M"],
-      [10, "M"],
-    ],
-    [
-      [0, "m"],
-      [8, "M"],
-      [5, "m"],
-      [7, "m"],
-    ],
-    [
-      [0, "m"],
-      [10, "M"],
-      [8, "M"],
-      [10, "M"],
-    ],
-    [
-      [0, "madd9"],
-      [3, "Madd9"],
-      [8, "M"],
-      [10, "sus2"],
-    ],
-  ],
-  dorian: [
-    [
-      [0, "m"],
-      [5, "M"],
-      [0, "m"],
-      [10, "M"],
-    ],
-    [
-      [0, "m7"],
-      [5, "M"],
-      [3, "M"],
-      [10, "M"],
-    ],
-    [
-      [0, "m"],
-      [10, "M"],
-      [5, "M"],
-      [0, "m"],
-    ],
-  ],
-  phrygian: [
-    [
-      [0, "m"],
-      [1, "M"],
-      [0, "m"],
-      [10, "M"],
-    ],
-    [
-      [0, "m"],
-      [1, "M"],
-      [3, "M"],
-      [1, "M"],
-    ],
-    [
-      [0, "m"],
-      [8, "M"],
-      [1, "M"],
-      [0, "m"],
-    ],
-  ],
-  lydian: [
-    [
-      [0, "M"],
-      [2, "M"],
-      [0, "M"],
-      [11, "m"],
-    ],
-    [
-      [0, "M"],
-      [2, "M"],
-      [7, "M"],
-      [9, "m"],
-    ],
-    [
-      [0, "Madd9"],
-      [7, "M"],
-      [4, "m"],
-      [2, "M"],
-    ],
-  ],
-  major: [
-    [
-      [0, "M"],
-      [7, "M"],
-      [9, "m"],
-      [5, "M"],
-    ],
-    [
-      [0, "M"],
-      [5, "M"],
-      [9, "m"],
-      [7, "M"],
-    ],
-    [
-      [0, "M"],
-      [9, "m"],
-      [5, "M"],
-      [7, "M"],
-    ],
-  ],
-  harmonicMinor: [
-    [
-      [0, "m"],
-      [8, "M"],
-      [7, "M"],
-      [0, "m"],
-    ],
-    [
-      [0, "m"],
-      [5, "m"],
-      [7, "M"],
-      [0, "m"],
-    ],
-    [
-      [0, "m"],
-      [8, "M"],
-      [5, "m"],
-      [7, "M"],
-    ],
-  ],
-};
+/** The seven notes of every mode (the single source of truth is soundtrackProgressions). */
+export const SCALES = MODE_SCALES;
+export type { ChordQuality };
 
 interface ArcDef {
   frames: Array<[number, number]>;
@@ -281,9 +123,11 @@ export interface ScoreChord {
   dur: number;
   rootPc: number;
   quality: ChordQuality;
+  /** How the chord is written after its root: "m", "sus2", "maj7" ... */
+  suffix: string;
   /** Pitch classes of the chord, root first. */
   pcs: number[];
-  /** The bass note (MIDI), always between A1 and G♯2. */
+  /** The bass note (MIDI), always between A1 and G♯2. Under a pedal it stays on the tonic. */
   bass: number;
   /** Which step of the progression this is (0-3): the theme repeats per step. */
   step: number;
@@ -326,6 +170,8 @@ export interface Score {
   bar: number;
   tonicPc: number;
   scale: number[];
+  /** The twelve pitch classes, spelled the way the mode spells them (A Lydian: D♯, G♯). */
+  noteNames: string[];
   chords: ScoreChord[];
   sections: ScoreSection[];
   melody: ScoreNote[];
@@ -404,30 +250,49 @@ export function buildScore(s: SoundtrackSettings): Score {
   /* ---- chords ---- */
   const barsPerChord = clamp(Math.round(9 / bar), 1, 4);
   const chordDur = barsPerChord * bar;
-  const prog = rng.pick(PROGRESSIONS[s.mode]);
-  // choose the colour of each step once, so the progression repeats the same way
-  const colour = prog.map(([, q]) => {
-    if (q === "m" && rng.chance(0.4)) return "madd9" as ChordQuality;
-    if (q === "M" && rng.chance(0.3))
-      return rng.pick(["Madd9", "sus2"] as const);
-    return q;
+  // A progression chosen by the person (if it belongs to this mode), else one picked by
+  // the seed. The pick is always drawn, so choosing one never shifts the other random choices.
+  const autoPick = rng.pick(progressionsForMode(s.mode));
+  const chosen =
+    s.progression !== AUTO_PROGRESSION
+      ? progressionById(s.progression)
+      : undefined;
+  const prog = chosen && chosen.mode === s.mode ? chosen : autoPick;
+  // Colour each plain step once, so the progression repeats the same way every round. The
+  // colour is built from the mode's own notes, so it can never leave the mode (an add9 or
+  // sus2 that the mode cannot give honestly stays a plain triad).
+  const stepsUsed: ProgStep[] = prog.steps.map((st) => {
+    const roll = rng.next();
+    const pick = rng.next();
+    if (st.ext || prog.pedal) return st;
+    const plain = deriveChord(s.keyRoot, scale, st.d);
+    if (plain.quality === "m" && roll < 0.3)
+      return { d: st.d, ext: "add9" as const };
+    if (plain.quality === "M" && roll < 0.25)
+      return {
+        d: st.d,
+        ext: pick < 0.5 ? ("add9" as const) : ("sus2" as const),
+      };
+    return st;
   });
   const chords: ScoreChord[] = [];
   const count = Math.max(1, Math.ceil(D / chordDur));
+  const pedalBass = 33 + mod(s.keyRoot - 33, 12);
   for (let i = 0; i < count; i++) {
-    const step = i % prog.length;
-    const rootPc = mod(s.keyRoot + prog[step][0], 12);
-    const quality = colour[step];
+    const step = i % stepsUsed.length;
+    const st = stepsUsed[step];
+    const c = deriveChord(s.keyRoot, scale, st.d, st.ext);
     chords.push({
       index: i,
       start: i * chordDur,
       dur: chordDur,
-      rootPc,
-      quality,
-      pcs: QUALITY[quality].map((n) => mod(rootPc + n, 12)),
-      bass: 33 + mod(rootPc - 33, 12),
+      rootPc: c.rootPc,
+      quality: c.quality,
+      suffix: c.suffix,
+      pcs: c.pcs,
+      bass: prog.pedal ? pedalBass : 33 + mod(c.rootPc - 33, 12),
       step,
-      round: Math.floor(i / prog.length),
+      round: Math.floor(i / stepsUsed.length),
     });
   }
 
@@ -467,6 +332,7 @@ export function buildScore(s: SoundtrackSettings): Score {
     bar,
     tonicPc: s.keyRoot,
     scale,
+    noteNames: spellNotes(s.keyRoot, scale),
     chords,
     sections,
     melody,
