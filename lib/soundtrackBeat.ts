@@ -301,6 +301,110 @@ interface RenderOpts {
   darkness: number;
   grit: number;
   seed: number;
+  /** 0..1: the breathing noise bed. */
+  breath: number;
+  /** 0..1: the crushed, distorted copy of the drums. */
+  dirt: number;
+  /** What the bed needs to breathe with the bars: the tier of each bar and how long a bar is. */
+  bed?: { tiers: number[]; barSec: number; duration: number };
+}
+
+/** How loud the breathing bed is in each tier (sparse, steady, driving, climax). */
+const BED_LEVEL = [0.3, 0.5, 0.75, 1];
+
+/**
+ * The machine's breath: a dark bed of noise (a low brown rumble and a band of white air)
+ * that swells through every bar like an inhale and lets go on the downbeat. Every kick
+ * (and the biggest hits most of all) sucks it out for a moment, so it pumps with the beat.
+ * It gets louder and brighter with the tier, so at the climax it is a roaring bellows.
+ * Everything is on the bar grid, so the breathing is in time with the drums.
+ */
+function buildBreath(
+  ctx: Ctx,
+  hits: BeatHit[],
+  o: RenderOpts,
+  bed: { tiers: number[]; barSec: number; duration: number },
+  rng: Rng,
+  bus: (
+    rev: number,
+    dly: number,
+    dirt?: number,
+    dirtShare?: number,
+  ) => GainNode,
+): void {
+  const amt = taper(o.breath);
+  const t0 = o.offset;
+  const len = bed.duration + 0.5;
+  // kept out of the dirt chain on purpose: noise run through a compressor and a clipper
+  // comes out as loud as the drums, and this bed must stay a quiet undertone
+  const out = bus(0.6, 0.12, 0, 0);
+
+  const rum = noiseSource(ctx, "brown", t0, len, rng);
+  const air = noiseSource(ctx, "white", t0, len, rng);
+  const rumLp = filterNode(ctx, "lowpass", 180, 0.7);
+  const airBp = filterNode(ctx, "bandpass", 800, 0.8);
+  const swell = gainNode(ctx, 0);
+  const duck = gainNode(ctx, 1);
+  rum.connect(rumLp).connect(gainNode(ctx, 0.8)).connect(swell);
+  air.connect(airBp).connect(gainNode(ctx, 0.14)).connect(swell);
+  swell
+    .connect(duck)
+    .connect(gainNode(ctx, 0.4 * amt))
+    .connect(out);
+
+  // the inhale: up over most of the bar, then let go on the downbeat
+  const lo = (b: number) =>
+    BED_LEVEL[bed.tiers[Math.min(b, bed.tiers.length - 1)] ?? 1] * 0.3;
+  const hi = (b: number) =>
+    BED_LEVEL[bed.tiers[Math.min(b, bed.tiers.length - 1)] ?? 1];
+  const airHz = (b: number, up: boolean) =>
+    (up ? 1500 : 600) * (0.6 + 0.4 * hi(b));
+  const rumHz = (b: number, up: boolean) => (up ? 150 + 300 * hi(b) : 150);
+  swell.gain.setValueAtTime(0, t0);
+  swell.gain.linearRampToValueAtTime(lo(0), t0 + 0.5);
+  airBp.frequency.setValueAtTime(airHz(0, false), t0);
+  rumLp.frequency.setValueAtTime(rumHz(0, false), t0);
+  const nBars = bed.tiers.length;
+  for (let b = 0; b < nBars; b++) {
+    const a = t0 + b * bed.barSec;
+    const peak = a + 0.78 * bed.barSec;
+    const end = a + bed.barSec;
+    if (a > t0 + bed.duration) break;
+    const last = b === nBars - 1;
+    swell.gain.linearRampToValueAtTime(hi(b), Math.max(peak, t0 + 0.6));
+    swell.gain.linearRampToValueAtTime(last ? 0 : lo(b + 1), end);
+    airBp.frequency.linearRampToValueAtTime(
+      airHz(b, true),
+      Math.max(peak, t0 + 0.6),
+    );
+    airBp.frequency.linearRampToValueAtTime(airHz(b + 1, false), end);
+    rumLp.frequency.linearRampToValueAtTime(
+      rumHz(b, true),
+      Math.max(peak, t0 + 0.6),
+    );
+    rumLp.frequency.linearRampToValueAtTime(rumHz(b + 1, false), end);
+  }
+
+  // the pump: every kick sucks the bed down and lets it back, the big hits much harder
+  const dips: Array<{ t: number; dip: number; rel: number }> = [];
+  for (const h of hits) {
+    if (h.voice !== "kick" && h.voice !== "boom") continue;
+    const t = t0 + h.pos * o.stepSec;
+    const big = h.voice === "boom";
+    const dip = big ? 0.92 : 0.55 + 0.25 * Math.min(1, h.heavy);
+    const prev = dips[dips.length - 1];
+    if (prev && t - prev.t < 0.012) {
+      prev.dip = Math.max(prev.dip, dip);
+      prev.rel = Math.max(prev.rel, big ? 0.7 : 0.2);
+    } else dips.push({ t, dip, rel: big ? 0.7 : 0.2 });
+  }
+  dips.forEach((d, i) => {
+    const next = dips[i + 1];
+    const end = Math.min(d.t + d.rel, next ? next.t - 0.004 : d.t + d.rel);
+    if (end - d.t < 0.02) return;
+    duck.gain.setValueAtTime(1 - d.dip, d.t);
+    duck.gain.linearRampToValueAtTime(1, end);
+  });
 }
 
 /** Turn a list of planned hits into sound. Shared by the render and the live preview. */
@@ -323,9 +427,36 @@ function renderHits(
   const clip = shaperNode(ctx, tanhCurve(1.1 + 0.9 * o.grit));
   tone.connect(clip).connect(ctx.destination);
 
-  /** One bus per voice: its own dry level and how much goes to reverb and echo. */
-  const bus = (rev: number, dly: number, dirt = 0): GainNode => {
+  // THE DIRT (optional, off by default): a squashed, hard-clipped, bit-crushed copy of the drums, mixed in underneath.
+  // Its input is scaled back up to a fixed level first, so the Beat level slider changes how
+  // loud it is, never how dirty. Low end is cut before the distortion, so the sub stays clean.
+  const dirtAmt = clamp(o.dirt, 0, 1);
+  let dirtIn: GainNode | null = null;
+  if (dirtAmt > 0.01 && level > 1e-4) {
+    dirtIn = gainNode(ctx, 1 / level);
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -26;
+    comp.knee.value = 4;
+    comp.ratio.value = 12;
+    comp.attack.value = 0.002;
+    comp.release.value = 0.09;
+    const dirtOut = gainNode(ctx, level * (0.35 + 0.65 * dirtAmt) * dirtAmt);
+    dirtIn
+      .connect(filterNode(ctx, "highpass", 150, 0.7))
+      .connect(comp)
+      .connect(shaperNode(ctx, tanhCurve(2.5 + 7 * dirtAmt)))
+      .connect(shaperNode(ctx, crushCurve(7 - Math.round(3 * dirtAmt)), "none"))
+      .connect(filterNode(ctx, "lowpass", lerp(7000, 3000, dirtAmt), 0.6))
+      .connect(dirtOut);
+    dirtOut.connect(ctx.destination);
+    dirtOut.connect(gainNode(ctx, 0.5 * sends.sendScale)).connect(sends.revIn);
+  }
+
+  /** One bus per voice: its own dry level, reverb and echo, and how much feeds the dirt. */
+  const bus = (rev: number, dly: number, dirt = 0, dirtShare = 0): GainNode => {
     const inp = gainNode(ctx, level);
+    if (dirtIn && dirtShare > 0)
+      inp.connect(gainNode(ctx, dirtShare)).connect(dirtIn);
     let dryIn: AudioNode = inp;
     if (dirt > 0) {
       const d = shaperNode(ctx, tanhCurve(1 + dirt));
@@ -339,13 +470,13 @@ function renderHits(
     return inp;
   };
   const used = new Set(hits.map((h) => h.voice));
-  const kickBus = bus(0.1, 0);
-  const snareBus = used.has("snare") ? bus(0.6, 0.3, 0.3 * o.grit) : kickBus;
-  const tomBus = used.has("tom") ? bus(0.55, 0.35, 0.2 * o.grit) : kickBus;
-  const clankBus = bus(0.95, 0.5, 0.5 * o.grit);
-  const tickBus = bus(0.35, 0.65, 0);
-  const hissBus = bus(0.5, 0.4, 0);
-  const crashBus = bus(1, 0.45);
+  const kickBus = bus(0.1, 0, 0, 0.55);
+  const snareBus = used.has("snare") ? bus(0.6, 0.3, 0.3 * o.grit, 1) : kickBus;
+  const tomBus = used.has("tom") ? bus(0.55, 0.35, 0.2 * o.grit, 0.7) : kickBus;
+  const clankBus = bus(0.95, 0.5, 0.5 * o.grit, 0.7);
+  const tickBus = bus(0.35, 0.65, 0, 0.25);
+  const hissBus = bus(0.5, 0.4, 0, 0.35);
+  const crashBus = bus(1, 0.45, 0, 0.4);
   const boomBus = bus(0.1, 0);
   const ringBus = bus(1, 0.3);
   // a very gritty beat also gets its ticks bit-crushed
@@ -355,6 +486,8 @@ function renderHits(
     c.connect(tickBus);
     tickOut = c;
   }
+
+  if (o.bed && o.breath > 0.01) buildBreath(ctx, hits, o, o.bed, rng, bus);
 
   for (const h of hits) {
     const t = o.offset + h.pos * o.stepSec;
@@ -433,6 +566,13 @@ export function buildBeat(
       darkness: s.darkness,
       grit: s.grit,
       seed: s.seed,
+      breath: s.beatBreath,
+      dirt: s.beatDirt,
+      bed: {
+        tiers: plan.bars.map((b) => b.tier),
+        barSec: score.bar,
+        duration: score.duration,
+      },
     },
     sends,
   );
@@ -494,6 +634,13 @@ export function previewBeat(
       darkness: s.darkness,
       grit: s.grit,
       seed: s.seed,
+      breath: s.beatBreath,
+      dirt: s.beatDirt,
+      bed: {
+        tiers: plan.bars.map((b) => b.tier),
+        barSec: plan.stepSec * 16,
+        duration,
+      },
     },
     { revIn, dlyIn, sendScale: 0.25 + 1.5 * s.space },
   );

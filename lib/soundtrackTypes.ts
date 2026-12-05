@@ -391,6 +391,16 @@ export interface SoundtrackSettings {
   beatDynamics: number;
   /** How heavy the beat gets at its peaks (extra weight, distortion and sub), 0..1. */
   beatClimax: number;
+  /**
+   * A dark bed of noise that breathes with the beat, 0..1: it swells through each bar like
+   * a machine inhaling and is sucked out by every kick. 0 = none.
+   */
+  beatBreath: number;
+  /**
+   * How dirty the drums are, 0..1: a crushed, distorted copy of them is mixed in underneath,
+   * the squashed, broken drum-machine sound of industrial rock. 0 = clean.
+   */
+  beatDirt: number;
   /** Show the chord of every bar, and follow the playhead, in the player. */
   showChords: boolean;
 }
@@ -451,6 +461,8 @@ export type KeptSettings = Pick<
   | "beatLevel"
   | "beatDynamics"
   | "beatClimax"
+  | "beatBreath"
+  | "beatDirt"
   | "showChords"
 >;
 
@@ -919,6 +931,8 @@ export function settingsFromPreset(
     beatLevel: keep?.beatLevel ?? 0.5,
     beatDynamics: keep?.beatDynamics ?? 0.7,
     beatClimax: keep?.beatClimax ?? 0.7,
+    beatBreath: keep?.beatBreath ?? 0.4,
+    beatDirt: keep?.beatDirt ?? 0,
     showChords: keep?.showChords ?? false,
     ...p.settings,
     progression: p.settings.progression ?? "auto",
@@ -980,6 +994,8 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     beatLevel: num(raw.beatLevel, 0, 1, d.beatLevel),
     beatDynamics: num(raw.beatDynamics, 0, 1, d.beatDynamics),
     beatClimax: num(raw.beatClimax, 0, 1, d.beatClimax),
+    beatBreath: num(raw.beatBreath, 0, 1, d.beatBreath),
+    beatDirt: num(raw.beatDirt, 0, 1, d.beatDirt),
     showChords: raw.showChords === true,
   };
 }
