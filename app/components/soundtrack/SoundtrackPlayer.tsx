@@ -9,7 +9,9 @@ import { Download, Loader2, Pause, Play, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
+import { BeatMap } from "@/app/components/soundtrack/BeatMap";
 import { ChordBars } from "@/app/components/soundtrack/ChordBars";
+import type { BeatPlan } from "@/lib/soundtrackBeatPlan";
 import type { Score, ScoreSection } from "@/lib/soundtrackScore";
 import { wavBlob, wavByteLength, type WavBits } from "@/lib/wav";
 
@@ -26,6 +28,8 @@ interface Props {
    */
   score?: Score;
   showChords?: boolean;
+  /** The drum beat's plan, when the beat is in the file: draws the beat map with the playhead. */
+  beatPlan?: BeatPlan;
   /** e.g. "Industrial beat: Piston", shown in the header when the beat is in the file. */
   beatLabel?: string;
 }
@@ -82,6 +86,7 @@ export function SoundtrackPlayer({
   renderSeconds,
   score,
   showChords = false,
+  beatPlan,
   beatLabel,
 }: Props) {
   const duration = buffer.duration;
@@ -411,6 +416,24 @@ export function SoundtrackPlayer({
           />
         </div>
       </div>
+
+      {beatPlan && (
+        <div className="space-y-3 rounded-lg border p-3">
+          <div>
+            <h4 className="text-sm font-bold">Drum beat map</h4>
+            <p className="text-xs text-muted-foreground">
+              How heavy the beat is, bar by bar. Click to jump to a part, for
+              instance to practise along with the climax.
+            </p>
+          </div>
+          <BeatMap
+            plan={beatPlan}
+            duration={duration}
+            pos={pos}
+            onSeek={seek}
+          />
+        </div>
+      )}
 
       {score && showChords && (
         <div className="space-y-3 rounded-lg border p-3">
