@@ -26,6 +26,9 @@ import {
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { randomSeed } from "@/lib/soundtrackMath";
 import { buildScore, type Score } from "@/lib/soundtrackScore";
+import { planBeat } from "@/lib/soundtrackBeatPlan";
+import { BeatMap } from "@/app/components/soundtrack/BeatMap";
+import { BeatPatternGrid } from "@/app/components/soundtrack/BeatPatternGrid";
 import {
   ARC_OPTIONS,
   BEAT_STYLES,
@@ -252,6 +255,8 @@ export function SoundtrackStudio() {
           beat: settings.beat,
           beatStyle: settings.beatStyle,
           beatLevel: settings.beatLevel,
+          beatDynamics: settings.beatDynamics,
+          beatClimax: settings.beatClimax,
           showChords: settings.showChords,
         }),
       ),
@@ -263,6 +268,8 @@ export function SoundtrackStudio() {
     (l) => settings.layers[l.id] >= 0.01,
   ).length;
   const preset = PRESETS.find((p) => p.id === presetId);
+  // how the beat will follow this arc: cheap to compute, and the same plan the audio uses
+  const beatPlan = settings.beat ? planBeat(score, settings) : null;
   const beatStyleLabel = (id: string) =>
     BEAT_STYLES.find((b) => b.id === id)?.label ?? id;
   // the beat is part of the rendered file, so changing it needs a new render
@@ -271,7 +278,9 @@ export function SoundtrackStudio() {
     (rendered.used.beat !== settings.beat ||
       (settings.beat &&
         (rendered.used.beatStyle !== settings.beatStyle ||
-          rendered.used.beatLevel !== settings.beatLevel)));
+          rendered.used.beatLevel !== settings.beatLevel ||
+          rendered.used.beatDynamics !== settings.beatDynamics ||
+          rendered.used.beatClimax !== settings.beatClimax)));
 
   const generate = async (withSeed?: number) => {
     if (busy) return;
@@ -535,7 +544,9 @@ export function SoundtrackStudio() {
                   A mechanical, eerie beat behind the music: a dull press thump,
                   clanking metal and a ticking machine, washed in reverb and
                   echo. It sits exactly on the bars, from bar 1, and is mixed
-                  into the file.
+                  into the file. It follows the arc: sparse in the quiet parts,
+                  heavier as the music builds, with fills, crashes and a huge
+                  hit where the music reaches a peak.
                 </p>
               </div>
               <Switch
@@ -546,7 +557,7 @@ export function SoundtrackStudio() {
             </div>
             {settings.beat && (
               <>
-                <div className="grid gap-2 sm:grid-cols-3">
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                   {BEAT_STYLES.map((b) => (
                     <Tile
                       key={b.id}
@@ -560,13 +571,42 @@ export function SoundtrackStudio() {
                     </Tile>
                   ))}
                 </div>
-                <SliderRow
-                  label="Beat level"
-                  hint="Kept low by design so it sits behind the music. Raise it if you need to hear it clearly over your own playing."
-                  value={Math.round(settings.beatLevel * 100)}
-                  onChange={(v) => update({ beatLevel: v / 100 })}
-                  display={`${Math.round(settings.beatLevel * 100)}%`}
-                />
+                <BeatPatternGrid settings={settings} />
+                <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+                  <SliderRow
+                    label="Beat level"
+                    hint="Kept low by design so it sits behind the music. Raise it if you need to hear it clearly over your own playing."
+                    value={Math.round(settings.beatLevel * 100)}
+                    onChange={(v) => update({ beatLevel: v / 100 })}
+                    display={`${Math.round(settings.beatLevel * 100)}%`}
+                  />
+                  <SliderRow
+                    label="Dynamics"
+                    hint="How much the beat follows the arc. At 0 it is one steady loop; higher and it thins out, builds, plays fills and crashes, and lands big hits on the peaks."
+                    value={Math.round(settings.beatDynamics * 100)}
+                    onChange={(v) => update({ beatDynamics: v / 100 })}
+                    display={
+                      settings.beatDynamics < 0.01
+                        ? "steady"
+                        : `${Math.round(settings.beatDynamics * 100)}%`
+                    }
+                  />
+                  <SliderRow
+                    label="Climax weight"
+                    hint="How heavy the beat gets at its peaks: extra distortion, sub weight and a harder snare."
+                    value={Math.round(settings.beatClimax * 100)}
+                    onChange={(v) => update({ beatClimax: v / 100 })}
+                    display={`${Math.round(settings.beatClimax * 100)}%`}
+                  />
+                </div>
+                {beatPlan && (
+                  <div className="space-y-2">
+                    <p className="text-sm font-bold">
+                      How the beat follows this arc
+                    </p>
+                    <BeatMap plan={beatPlan} duration={score.duration} />
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -694,6 +734,11 @@ export function SoundtrackStudio() {
           renderSeconds={rendered.renderSeconds}
           score={rendered.score}
           showChords={settings.showChords}
+          beatPlan={
+            rendered.used.beat
+              ? planBeat(rendered.score, rendered.used)
+              : undefined
+          }
           beatLabel={
             rendered.used.beat
               ? `drum beat: ${beatStyleLabel(rendered.used.beatStyle)}`

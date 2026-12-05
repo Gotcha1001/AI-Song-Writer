@@ -53,12 +53,12 @@ export interface BarCell {
 }
 
 /** How many bars each chord lasts (1 to 4: the composer picks it from the tempo). */
-export function barsPerChordOf(score: Score): number {
+export function barsPerChordOf(score: Pick<Score, "chords" | "bar">): number {
   return Math.max(1, Math.round(score.chords[0].dur / score.bar));
 }
 
 /** Number of bars that start before the end of the piece. */
-export function barCount(score: Score): number {
+export function barCount(score: Pick<Score, "duration" | "bar">): number {
   return Math.max(1, Math.ceil(score.duration / score.bar - 1e-6));
 }
 

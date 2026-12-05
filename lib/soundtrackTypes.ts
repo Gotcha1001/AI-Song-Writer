@@ -261,7 +261,15 @@ export const PULSE_STYLES: ReadonlyArray<{
  * on purpose: it always sits exactly on the grid of the bars, so a live player can
  * lock to it.
  */
-export type BeatStyle = "piston" | "halftime" | "assembly";
+export type BeatStyle =
+  | "piston"
+  | "halftime"
+  | "assembly"
+  | "ebm"
+  | "foundry"
+  | "march"
+  | "broken"
+  | "stampede";
 export const BEAT_STYLES: ReadonlyArray<{
   id: BeatStyle;
   label: string;
@@ -281,6 +289,60 @@ export const BEAT_STYLES: ReadonlyArray<{
     id: "assembly",
     label: "Assembly line",
     blurb: "Relentless thump on every beat, a clank on 4, a fast sewing tick",
+  },
+  {
+    id: "ebm",
+    label: "Dance floor",
+    blurb:
+      "Four-on-the-floor kick, a clap on 2 and 4, steam hiss on the off-beats",
+  },
+  {
+    id: "foundry",
+    label: "Foundry",
+    blurb: "Tribal: pitched metal-pipe toms and an anvil strike on 3",
+  },
+  {
+    id: "march",
+    label: "War march",
+    blurb: "A gated, rattling snare with drags and flams over a slow thump",
+  },
+  {
+    id: "broken",
+    label: "Broken machine",
+    blurb:
+      "Syncopated, glitchy kicks and stuttering ticks that never quite settle",
+  },
+  {
+    id: "stampede",
+    label: "Stampede",
+    blurb: "Double-time: galloping kicks and a hard snare, built to go heavy",
+  },
+];
+
+/**
+ * How heavy the beat is in a given bar. The beat climbs and falls through these
+ * with the intensity of the arc, so it is sparse in the quiet parts and at its
+ * heaviest at the climax.
+ */
+export type BeatTier = 0 | 1 | 2 | 3;
+export const BEAT_TIERS: ReadonlyArray<{
+  id: BeatTier;
+  label: string;
+  blurb: string;
+}> = [
+  { id: 0, label: "Sparse", blurb: "Only the main thumps and a few ticks" },
+  { id: 1, label: "Steady", blurb: "The plain groove of the chosen style" },
+  {
+    id: 2,
+    label: "Driving",
+    blurb:
+      "More kicks, a backbeat and busier ticks, with fills at the end of phrases",
+  },
+  {
+    id: 3,
+    label: "Climax",
+    blurb:
+      "Everything at once: heavy distorted hits, double-time kicks, crashes and big fills",
   },
 ];
 
@@ -316,6 +378,14 @@ export interface SoundtrackSettings {
   beatStyle: BeatStyle;
   /** Level of the beat, 0..1. Kept low by design: it sits behind the music. */
   beatLevel: number;
+  /**
+   * How much the beat changes with the arc, 0..1. At 0 it is one steady loop; higher
+   * and it thins out in the quiet parts, builds, plays fills and crashes, and lands
+   * big hits where the music arrives at a peak.
+   */
+  beatDynamics: number;
+  /** How heavy the beat gets at its peaks (extra weight, distortion and sub), 0..1. */
+  beatClimax: number;
   /** Show the chord of every bar, and follow the playhead, in the player. */
   showChords: boolean;
 }
@@ -374,6 +444,8 @@ export type KeptSettings = Pick<
   | "beat"
   | "beatStyle"
   | "beatLevel"
+  | "beatDynamics"
+  | "beatClimax"
   | "showChords"
 >;
 
@@ -830,6 +902,8 @@ export function settingsFromPreset(
     beat: keep?.beat ?? false,
     beatStyle: keep?.beatStyle ?? "piston",
     beatLevel: keep?.beatLevel ?? 0.5,
+    beatDynamics: keep?.beatDynamics ?? 0.7,
+    beatClimax: keep?.beatClimax ?? 0.7,
     showChords: keep?.showChords ?? false,
     ...p.settings,
     layers: { ...p.settings.layers },
@@ -882,6 +956,8 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     beat: raw.beat === true,
     beatStyle: oneOf(raw.beatStyle, BEAT_STYLES, d.beatStyle),
     beatLevel: num(raw.beatLevel, 0, 1, d.beatLevel),
+    beatDynamics: num(raw.beatDynamics, 0, 1, d.beatDynamics),
+    beatClimax: num(raw.beatClimax, 0, 1, d.beatClimax),
     showChords: raw.showChords === true,
   };
 }
