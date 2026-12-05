@@ -27,6 +27,14 @@ import { usePersistentState } from "@/hooks/usePersistentState";
 import { randomSeed } from "@/lib/soundtrackMath";
 import { buildScore, type Score } from "@/lib/soundtrackScore";
 import { planBeat } from "@/lib/soundtrackBeatPlan";
+import {
+  AUTO_PROGRESSION,
+  modePalette,
+  previewProgression,
+  progressionById,
+  progressionsForMode,
+  scaleNotes,
+} from "@/lib/soundtrackProgressions";
 import { BeatMap } from "@/app/components/soundtrack/BeatMap";
 import { BeatPatternGrid } from "@/app/components/soundtrack/BeatPatternGrid";
 import {
@@ -415,46 +423,87 @@ export function SoundtrackStudio() {
         />
       </div>
 
-      <div className="grid gap-6 sm:grid-cols-2">
-        <Field label="Key">
-          <Select
-            value={String(settings.keyRoot)}
-            onValueChange={(v) => update({ keyRoot: Number(v) })}
+      <div className="space-y-4">
+        <div className="grid gap-6 sm:grid-cols-2">
+          <Field
+            label="Mode"
+            hint={MODES.find((m) => m.id === settings.mode)?.blurb}
           >
-            <SelectTrigger className="w-full" aria-label="Key">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {KEY_NAMES.map((k, i) => (
-                <SelectItem key={k} value={String(i)}>
-                  {k}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field
-          label="Mode"
-          hint={MODES.find((m) => m.id === settings.mode)?.blurb}
-        >
-          <Select
-            value={settings.mode}
-            onValueChange={(v) =>
-              update({ mode: v as SoundtrackSettings["mode"] })
-            }
+            <Select
+              value={settings.mode}
+              onValueChange={(v) =>
+                update({
+                  mode: v as SoundtrackSettings["mode"],
+                  progression: AUTO_PROGRESSION,
+                })
+              }
+            >
+              <SelectTrigger className="w-full" aria-label="Mode">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {MODES.map((m) => (
+                  <SelectItem key={m.id} value={m.id}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field
+            label="Home note"
+            hint="The note the music comes home to. With the mode it makes the scale."
           >
-            <SelectTrigger className="w-full" aria-label="Mode">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {MODES.map((m) => (
-                <SelectItem key={m.id} value={m.id}>
-                  {m.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
+            <Select
+              value={String(settings.keyRoot)}
+              onValueChange={(v) => update({ keyRoot: Number(v) })}
+            >
+              <SelectTrigger className="w-full" aria-label="Home note">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {KEY_NAMES.map((k, i) => (
+                  <SelectItem key={k} value={String(i)}>
+                    {k}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        </div>
+
+        <div className="space-y-2 rounded-lg border bg-black/20 p-3">
+          <p className="text-sm">
+            <span className="font-bold">
+              {KEY_NAMES[settings.keyRoot]}{" "}
+              {MODES.find((m) => m.id === settings.mode)?.label}
+            </span>
+            <span className="text-muted-foreground">
+              {" "}
+              · {scaleNotes(settings.keyRoot, settings.mode).join("  ")}
+            </span>
+          </p>
+          <div
+            className="flex flex-wrap gap-1.5"
+            aria-label="Chords that belong to this mode"
+          >
+            {modePalette(settings.keyRoot, settings.mode).map((c, i) => (
+              <span
+                key={i}
+                className="inline-flex items-baseline gap-1.5 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs"
+              >
+                <span className="text-muted-foreground">{c.roman}</span>
+                <span className="font-bold">{c.name}</span>
+              </span>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Every chord is built from these seven notes, so nothing can clash
+            with the mode.
+          </p>
+        </div>
+
+        <ProgressionPicker settings={settings} update={update} />
       </div>
 
       <Field
@@ -747,5 +796,56 @@ export function SoundtrackStudio() {
         />
       )}
     </div>
+  );
+}
+
+/** Pick the chord progression: "Auto", or one of the named soundtrack progressions for the mode. */
+function ProgressionPicker({
+  settings,
+  update,
+}: {
+  settings: SoundtrackSettings;
+  update: (patch: Partial<SoundtrackSettings>) => void;
+}) {
+  const list = progressionsForMode(settings.mode);
+  const current = progressionById(settings.progression);
+  const value =
+    current && current.mode === settings.mode ? current.id : AUTO_PROGRESSION;
+  const shown = value === AUTO_PROGRESSION ? undefined : progressionById(value);
+  const preview = shown
+    ? previewProgression(shown, settings.keyRoot, settings.mode)
+    : undefined;
+  return (
+    <Field
+      label="Chord progression"
+      hint={
+        shown
+          ? shown.feel
+          : "Auto lets the seed choose one that suits the mode. Or pick a classic soundtrack progression."
+      }
+    >
+      <Select value={value} onValueChange={(v) => update({ progression: v })}>
+        <SelectTrigger className="w-full" aria-label="Chord progression">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={AUTO_PROGRESSION}>
+            Auto (the seed chooses)
+          </SelectItem>
+          {list.map((p) => (
+            <SelectItem key={p.id} value={p.id}>
+              {p.label} ·{" "}
+              {previewProgression(p, settings.keyRoot, settings.mode).chords}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {preview && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          <span className="font-mono">{preview.roman}</span>
+          {shown?.pedal ? " · the bass holds the home note underneath" : ""}
+        </p>
+      )}
+    </Field>
   );
 }

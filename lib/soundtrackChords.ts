@@ -5,33 +5,36 @@
 // The bars are counted from the very start of the file (bar 1 = 0:00) and are exactly
 // the bars the drum beat is built on, so the chart and the beat can never disagree.
 import { mod } from "@/lib/soundtrackMath";
-import type { ChordQuality, Score, ScoreChord } from "@/lib/soundtrackScore";
+import { suffixOfQuality } from "@/lib/soundtrackProgressions";
+import type { Score, ScoreChord } from "@/lib/soundtrackScore";
 import { KEY_NAMES } from "@/lib/soundtrackTypes";
 
-/** How a chord quality is written after the root: A + "m" = Am. */
-const SUFFIX: Record<ChordQuality, string> = {
-  m: "m",
-  M: "",
-  sus2: "sus2",
-  sus4: "sus4",
-  m7: "m7",
-  madd9: "m(add9)",
-  Madd9: "add9",
-  "5": "5",
-  maj7: "maj7",
-  dim: "dim",
-};
-
-/** "Am", "E♭", "Fsus2" ... */
-export function chordSymbol(c: Pick<ScoreChord, "rootPc" | "quality">): string {
-  return `${KEY_NAMES[mod(c.rootPc, 12)]}${SUFFIX[c.quality]}`;
+/**
+ * "Am", "E♭", "Fsus2", "B♭/A" ... Pass the score's `noteNames` so the root is spelled the
+ * way the mode spells it (A Lydian: D♯, never E♭). Under a pedal the bass note is shown
+ * after a slash, because the chord is not sitting on its own root.
+ */
+export function chordSymbol(
+  c: Pick<ScoreChord, "rootPc" | "quality"> &
+    Partial<Pick<ScoreChord, "suffix" | "bass">>,
+  names?: readonly string[],
+): string {
+  const n = names ?? KEY_NAMES;
+  const root = n[mod(c.rootPc, 12)];
+  const suffix = c.suffix ?? suffixOfQuality(c.quality);
+  const bassPc = c.bass === undefined ? c.rootPc : mod(c.bass, 12);
+  return `${root}${suffix}${bassPc === mod(c.rootPc, 12) ? "" : `/${n[bassPc]}`}`;
 }
 
 /** The notes of the chord, lowest interval first: A, C, E for Am. */
-export function chordNotes(c: Pick<ScoreChord, "rootPc" | "pcs">): string[] {
+export function chordNotes(
+  c: Pick<ScoreChord, "rootPc" | "pcs">,
+  names?: readonly string[],
+): string[] {
+  const n = names ?? KEY_NAMES;
   return [...c.pcs]
     .sort((a, b) => mod(a - c.rootPc, 12) - mod(b - c.rootPc, 12))
-    .map((pc) => KEY_NAMES[mod(pc, 12)]);
+    .map((pc) => n[mod(pc, 12)]);
 }
 
 export interface BarCell {
@@ -81,8 +84,8 @@ export function buildBarGrid(score: Score): BarCell[] {
       index: i,
       start,
       chord,
-      symbol: chordSymbol(chord),
-      notes: chordNotes(chord),
+      symbol: chordSymbol(chord, score.noteNames),
+      notes: chordNotes(chord, score.noteNames),
       firstOfChord: i % bpc === 0,
       barInChord: i % bpc,
       barsPerChord: bpc,

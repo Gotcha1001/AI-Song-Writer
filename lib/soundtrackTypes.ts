@@ -354,6 +354,11 @@ export interface SoundtrackSettings {
   /** Pitch class of the tonic, 0 = C ... 11 = B. */
   keyRoot: number;
   mode: ModeId;
+  /**
+   * Which chord progression to use: the id of one from soundtrackProgressions, or "auto"
+   * to let the seed pick one that suits the mode. An id from another mode counts as "auto".
+   */
+  progression: string;
   tempo: number;
   arc: ArcId;
   motifVoice: MotifVoice;
@@ -454,7 +459,10 @@ export interface SoundtrackPreset {
   label: string;
   tag: string;
   blurb: string;
-  settings: Omit<SoundtrackSettings, keyof KeptSettings>;
+  settings: Omit<SoundtrackSettings, keyof KeptSettings | "progression"> & {
+    /** A progression that suits this style. Omit for "auto". */
+    progression?: string;
+  };
 }
 
 export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
@@ -465,6 +473,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
     blurb:
       "Vast string-like swells, a rolling arpeggio, a tender piano theme, then braams and taiko at the peak.",
     settings: {
+      progression: "minor-epic",
       keyRoot: 9,
       mode: "minor",
       tempo: 68,
@@ -501,6 +510,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
     blurb:
       "Sparse, detuned felt piano and glass over tape hiss, crackle, a faint machine pulse and cold drones.",
     settings: {
+      progression: "minor-ghosts",
       keyRoot: 4,
       mode: "minor",
       tempo: 56,
@@ -539,6 +549,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
     blurb:
       "Dread in an abandoned facility: scraping metal, machinery, passing shapes, whispers and a sudden alarm.",
     settings: {
+      progression: "phrygian-void",
       keyRoot: 2,
       mode: "phrygian",
       tempo: 52,
@@ -578,6 +589,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
     blurb:
       "A relentless octave drive, giant braams, drum rolls and a Shepard riser that never stops climbing.",
     settings: {
+      progression: "harmonicMinor-ominous",
       keyRoot: 0,
       mode: "harmonicMinor",
       tempo: 84,
@@ -613,6 +625,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
     blurb:
       "Lydian wonder: enormous slow pads, orbiting tones, glass bells and distant voices. No drums at all.",
     settings: {
+      progression: "lydian-space",
       keyRoot: 6,
       mode: "lydian",
       tempo: 48,
@@ -684,6 +697,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
     blurb:
       "A single bowed cello sings a grieving theme over soft pads, a slow heartbeat and a far-off choir, then everything fades away.",
     settings: {
+      progression: "minor-heartbreak",
       keyRoot: 2,
       mode: "minor",
       tempo: 54,
@@ -855,6 +869,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
     blurb:
       "One ghostly voice sings over a wall of wordless choir, breathing pipes and glass clouds, ending in a distant, sacred hush.",
     settings: {
+      progression: "phrygian-ghosts",
       keyRoot: 11,
       mode: "phrygian",
       tempo: 50,
@@ -906,6 +921,7 @@ export function settingsFromPreset(
     beatClimax: keep?.beatClimax ?? 0.7,
     showChords: keep?.showChords ?? false,
     ...p.settings,
+    progression: p.settings.progression ?? "auto",
     layers: { ...p.settings.layers },
   };
 }
@@ -942,6 +958,12 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     ),
     keyRoot: Math.round(num(raw.keyRoot, 0, 11, d.keyRoot)),
     mode: oneOf(raw.mode, MODES, d.mode),
+    // settings saved before progressions existed get "auto"; an unknown id is checked
+    // against the mode when the score is composed
+    progression:
+      typeof raw.progression === "string" && raw.progression.length <= 40
+        ? raw.progression
+        : "auto",
     tempo: Math.round(num(raw.tempo, TEMPO_MIN, TEMPO_MAX, d.tempo)),
     arc: oneOf(raw.arc, ARC_OPTIONS, d.arc),
     motifVoice: oneOf(raw.motifVoice, MOTIF_VOICES, d.motifVoice),
