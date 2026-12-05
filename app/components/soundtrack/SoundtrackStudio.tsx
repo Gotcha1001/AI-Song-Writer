@@ -265,6 +265,8 @@ export function SoundtrackStudio() {
           beatLevel: settings.beatLevel,
           beatDynamics: settings.beatDynamics,
           beatClimax: settings.beatClimax,
+          beatBreath: settings.beatBreath,
+          beatDirt: settings.beatDirt,
           showChords: settings.showChords,
         }),
       ),
@@ -288,7 +290,9 @@ export function SoundtrackStudio() {
         (rendered.used.beatStyle !== settings.beatStyle ||
           rendered.used.beatLevel !== settings.beatLevel ||
           rendered.used.beatDynamics !== settings.beatDynamics ||
-          rendered.used.beatClimax !== settings.beatClimax)));
+          rendered.used.beatClimax !== settings.beatClimax ||
+          rendered.used.beatBreath !== settings.beatBreath ||
+          rendered.used.beatDirt !== settings.beatDirt)));
 
   const generate = async (withSeed?: number) => {
     if (busy) return;
@@ -646,6 +650,28 @@ export function SoundtrackStudio() {
                     value={Math.round(settings.beatClimax * 100)}
                     onChange={(v) => update({ beatClimax: v / 100 })}
                     display={`${Math.round(settings.beatClimax * 100)}%`}
+                  />
+                  <SliderRow
+                    label="Machine breath"
+                    hint="A quiet, dark undertone that breathes with the beat: it swells through each bar like a machine inhaling, and every kick sucks it out. Meant to be felt more than heard. Raise it only if you want it obvious."
+                    value={Math.round(settings.beatBreath * 100)}
+                    onChange={(v) => update({ beatBreath: v / 100 })}
+                    display={
+                      settings.beatBreath < 0.01
+                        ? "off"
+                        : `${Math.round(settings.beatBreath * 100)}%`
+                    }
+                  />
+                  <SliderRow
+                    label="Dirt"
+                    hint="Optional extra, off by default. Mixes a crushed, distorted copy of the drums in underneath (the broken drum-machine sound of industrial rock). The drums themselves are not changed, and the low end stays clean."
+                    value={Math.round(settings.beatDirt * 100)}
+                    onChange={(v) => update({ beatDirt: v / 100 })}
+                    display={
+                      settings.beatDirt < 0.01
+                        ? "clean"
+                        : `${Math.round(settings.beatDirt * 100)}%`
+                    }
                   />
                 </div>
                 {beatPlan && (
