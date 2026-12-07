@@ -36,6 +36,7 @@ import {
   scaleNotes,
 } from "@/lib/soundtrackProgressions";
 import { BeatMap } from "@/app/components/soundtrack/BeatMap";
+import { HorrorMap } from "@/app/components/soundtrack/HorrorMap";
 import { BeatPatternGrid } from "@/app/components/soundtrack/BeatPatternGrid";
 import {
   ARC_OPTIONS,
@@ -528,6 +529,33 @@ export function SoundtrackStudio() {
         </div>
         <ArcPreview score={score} />
       </Field>
+
+      <div className="space-y-3 rounded-lg border p-3">
+        <SliderRow
+          label="Horror build-ups"
+          hint="Start from any style, then turn this up. The piece gains structured build-ups: a count of beats that halves while the pulse doubles, with one new layer entering at every step (heartbeat, a long sucking inhale, dissonant clusters, then 3, 5 and 7 against the beat). Each ends in a vacuum that sucks the whole mix into near silence, then slams it back on the hit. Higher = longer, denser, deeper."
+          value={Math.round(settings.horror * 100)}
+          onChange={(v) => update({ horror: v / 100 })}
+          display={
+            settings.horror < 0.01
+              ? "off"
+              : `${Math.round(settings.horror * 100)}%`
+          }
+        />
+        {settings.horror > 0.01 && score.buildups.length > 0 && (
+          <HorrorMap
+            buildups={score.buildups}
+            duration={score.duration}
+            beat={score.beat}
+          />
+        )}
+        {settings.horror > 0.01 && score.buildups.length === 0 && (
+          <p className="text-xs text-muted-foreground">
+            This arc has no rise long enough for a build-up. Try the Descent
+            arc, or a longer piece.
+          </p>
+        )}
+      </div>
 
       <div className="grid gap-6 sm:grid-cols-2">
         <Field label="Theme voice">

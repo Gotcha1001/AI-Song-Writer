@@ -17,6 +17,7 @@ import {
   smoothstep,
   type Rng,
 } from "@/lib/soundtrackMath";
+import { planBuildups, type Buildup } from "@/lib/soundtrackBuildups";
 import {
   AUTO_PROGRESSION,
   MODE_SCALES,
@@ -95,6 +96,31 @@ const ARCS: Record<ArcId, ArcDef> = {
       [0.58, "Contact"],
       [0.66, "Alarm"],
       [0.74, "Aftermath"],
+      [0.9, "Silence"],
+    ],
+  },
+  // Wave after wave: every build-up is bigger than the one before, and each falls back
+  // into the dark before the next begins. Made for the horror build-ups.
+  spiral: {
+    frames: [
+      [0, 0.1],
+      [0.12, 0.14],
+      [0.24, 0.45],
+      [0.29, 0.22],
+      [0.42, 0.62],
+      [0.47, 0.28],
+      [0.62, 0.82],
+      [0.66, 0.34],
+      [0.82, 1],
+      [0.9, 0.5],
+      [1, 0.06],
+    ],
+    sections: [
+      [0, "Dread"],
+      [0.12, "First wave"],
+      [0.29, "Second wave"],
+      [0.47, "Third wave"],
+      [0.66, "The last wave"],
       [0.9, "Silence"],
     ],
   },
@@ -177,6 +203,8 @@ export interface Score {
   melody: ScoreNote[];
   arrivals: Arrival[];
   rises: Rise[];
+  /** The structured horror build-ups (empty unless the horror setting is on). */
+  buildups: Buildup[];
   /** Intensity 0..1 at time t (seconds). */
   intensity(t: number): number;
 }
@@ -308,10 +336,19 @@ export function buildScore(s: SoundtrackSettings): Score {
     const [x0, y0] = arc.frames[i];
     const [x1, y1] = arc.frames[i + 1];
     if (y1 - y0 >= 0.2) {
-      rises.push({ start: x0 * D, end: x1 * D, to: y1 });
-      arrivals.push({ t: x1 * D, strength: y1 });
+      // With horror on, every arrival lands exactly on a beat, so the build-up, the braam, the
+      // boom and the drum beat all hit together instead of a few hundredths apart.
+      const at = s.horror > 0.02 ? Math.round((x1 * D) / beat) * beat : x1 * D;
+      rises.push({ start: x0 * D, end: at, to: y1 });
+      arrivals.push({ t: at, strength: y1 });
     }
   }
+
+  const buildups = planBuildups(
+    { duration: D, beat, bar, arrivals, rises },
+    s.horror,
+    makeRng(`${s.seed}:buildups`),
+  );
 
   /* ---- the theme ---- */
   const melody = composeMelody(
@@ -338,6 +375,7 @@ export function buildScore(s: SoundtrackSettings): Score {
     melody,
     arrivals,
     rises,
+    buildups,
     intensity,
   };
 }

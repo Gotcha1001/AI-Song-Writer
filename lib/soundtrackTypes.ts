@@ -147,7 +147,7 @@ export const MODES: ReadonlyArray<{
   { id: "major", label: "Major", blurb: "Warm and open" },
 ];
 
-export type ArcId = "slowburn" | "elegy" | "unease" | "crescendo";
+export type ArcId = "slowburn" | "elegy" | "unease" | "crescendo" | "spiral";
 
 export const ARC_OPTIONS: ReadonlyArray<{
   id: ArcId;
@@ -173,6 +173,12 @@ export const ARC_OPTIONS: ReadonlyArray<{
     id: "crescendo",
     label: "Crescendo",
     blurb: "One long rise to the peak, then it dissolves",
+  },
+  {
+    id: "spiral",
+    label: "Descent",
+    blurb:
+      "Wave after wave, each build-up bigger than the last, down into the dark",
   },
 ];
 
@@ -401,6 +407,13 @@ export interface SoundtrackSettings {
    * the squashed, broken drum-machine sound of industrial rock. 0 = clean.
    */
   beatDirt: number;
+  /**
+   * Horror build-ups, 0..1 (0 = off). Works on top of ANY style: the composition gains
+   * structured build-ups (a count of beats that halves while the pulse doubles, one new
+   * layer entering at every step) that end with the whole mix being sucked out and then
+   * slammed back on the hit. Higher = longer, denser, more dissonant, deeper vacuum.
+   */
+  horror: number;
   /** Show the chord of every bar, and follow the playhead, in the player. */
   showChords: boolean;
 }
@@ -436,6 +449,7 @@ const layers = (
 };
 
 export type PresetId =
+  | "dread"
   | "zimmer"
   | "ghosts"
   | "blackmesa"
@@ -463,6 +477,7 @@ export type KeptSettings = Pick<
   | "beatClimax"
   | "beatBreath"
   | "beatDirt"
+  | "horror"
   | "showChords"
 >;
 
@@ -471,9 +486,14 @@ export interface SoundtrackPreset {
   label: string;
   tag: string;
   blurb: string;
-  settings: Omit<SoundtrackSettings, keyof KeptSettings | "progression"> & {
+  settings: Omit<
+    SoundtrackSettings,
+    keyof KeptSettings | "progression" | "horror"
+  > & {
     /** A progression that suits this style. Omit for "auto". */
     progression?: string;
+    /** Horror build-ups for this style. Omit to keep what the person has chosen. */
+    horror?: number;
   };
 }
 
@@ -910,6 +930,46 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
       motion: 0.8,
     },
   },
+  {
+    id: "dread",
+    label: "Absolute dread",
+    tag: "Structured horror chaos",
+    blurb:
+      "A dissonant drone and a slow heartbeat, then wave after wave of build-ups that halve and double until the whole mix is sucked into silence and slammed back.",
+    settings: {
+      progression: "phrygian-ghosts",
+      keyRoot: 6,
+      mode: "phrygian",
+      tempo: 60,
+      arc: "spiral",
+      motifVoice: "musicbox",
+      pulseStyle: "heartbeat",
+      horror: 0.85,
+      layers: layers({
+        pads: 0.35,
+        drone: 0.95,
+        pulse: 0.35,
+        motif: 0.25,
+        bells: 0.2,
+        braams: 0.7,
+        impacts: 0.65,
+        risers: 0.6,
+        scrapes: 0.55,
+        machinery: 0.5,
+        movers: 0.45,
+        whispers: 0.6,
+        air: 0.55,
+        subs: 0.9,
+        choir: 0.3,
+        ether: 0.4,
+        tides: 0.35,
+      }),
+      space: 0.9,
+      grit: 0.5,
+      darkness: 0.65,
+      motion: 0.8,
+    },
+  },
 ];
 
 export function presetById(id: PresetId): SoundtrackPreset {
@@ -936,6 +996,8 @@ export function settingsFromPreset(
     showChords: keep?.showChords ?? false,
     ...p.settings,
     progression: p.settings.progression ?? "auto",
+    // a style can switch horror on (Absolute dread); every other style leaves it as chosen
+    horror: p.settings.horror ?? keep?.horror ?? 0,
     layers: { ...p.settings.layers },
   };
 }
@@ -996,6 +1058,7 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     beatClimax: num(raw.beatClimax, 0, 1, d.beatClimax),
     beatBreath: num(raw.beatBreath, 0, 1, d.beatBreath),
     beatDirt: num(raw.beatDirt, 0, 1, d.beatDirt),
+    horror: num(raw.horror, 0, 1, 0),
     showChords: raw.showChords === true,
   };
 }
