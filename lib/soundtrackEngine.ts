@@ -24,6 +24,7 @@ import {
   type Rng,
 } from "@/lib/soundtrackMath";
 import { buildBeat } from "@/lib/soundtrackBeat";
+import { buildHorror } from "@/lib/soundtrackHorror";
 import {
   buildScore,
   degreeToMidi,
@@ -147,6 +148,11 @@ interface Master {
   /** Input of the bright "shimmer" tail; null when no layer that uses it is on. */
   shimIn: GainNode | null;
   sendScale: number;
+  /**
+   * A gain on everything, after the whole chain. It sits at 1 and does nothing, until the
+   * horror build-ups pull it down into the vacuum and let it go on the hit.
+   */
+  suck: GainNode;
 }
 
 function buildMaster(ctx: Ctx, s: SoundtrackSettings, score: Score): Master {
@@ -244,11 +250,13 @@ function buildMaster(ctx: Ctx, s: SoundtrackSettings, score: Score): Master {
   comp.release.value = 0.45;
   const clip = shaperNode(ctx, tanhCurve(1.15 + 1.1 * s.grit));
   const master = gainNode(ctx, 0);
+  const suck = gainNode(ctx, 1);
   afterTape
     .connect(tone)
     .connect(hp)
     .connect(comp)
     .connect(clip)
+    .connect(suck)
     .connect(master)
     .connect(ctx.destination);
 
@@ -265,7 +273,7 @@ function buildMaster(ctx: Ctx, s: SoundtrackSettings, score: Score): Master {
     96,
   );
 
-  return { mixIn, revIn, dlyIn, shimIn, sendScale: 0.25 + 1.5 * s.space };
+  return { mixIn, revIn, dlyIn, shimIn, sendScale: 0.25 + 1.5 * s.space, suck };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1561,6 +1569,8 @@ export function buildGraph(
   }
   // the optional play-along drum beat: with it off, nothing is added to the graph
   if (s.beat && !solo) buildBeat(ctx, s, score, m);
+  // the optional horror build-ups: with horror at 0 there are none, and nothing is added
+  if (s.horror > 0.01 && !solo) buildHorror(ctx, s, score, m);
 }
 
 /* ------------------------------------------------------------------------- */

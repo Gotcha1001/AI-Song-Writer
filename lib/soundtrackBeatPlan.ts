@@ -309,11 +309,33 @@ export function tierBars(
   return tiersOf(styleDef(style, makeRng(`${seed}:beat`)));
 }
 
+/**
+ * From the driving tier on, the high clank on beat 3 becomes a proper industrial snare.
+ * The same hit on the same step, but a heavy, rattling snare instead of the same ping bar
+ * after bar: much less repetitive when the beat is at its biggest. The steady groove keeps
+ * its original clank.
+ */
+function clankToSnare(p: Pattern): Pattern {
+  const out: Pattern = {
+    kick: [...p.kick],
+    snare: [...p.snare],
+    tom: [...p.tom],
+    clank: [...p.clank],
+    tick: [...p.tick],
+    hiss: [...p.hiss],
+  };
+  if (out.clank[8] > 0) {
+    out.snare[8] = Math.max(out.snare[8], out.clank[8]);
+    out.clank[8] = 0;
+  }
+  return out;
+}
+
 function tiersOf(d: StyleDef): Record<BeatTier, [Pattern, Pattern]> {
   const quiet = thin(d.base);
   const turned = merge(d.base, d.turn);
-  const driving = merge(turned, d.drive);
-  const climax = merge(driving, d.peak);
+  const driving = clankToSnare(merge(turned, d.drive));
+  const climax = clankToSnare(merge(driving, d.peak));
   return {
     0: [quiet, quiet],
     1: [d.base, turned],
@@ -379,7 +401,10 @@ export type BeatScoreView = Pick<
   | "sections"
   | "arrivals"
   | "intensity"
->;
+> & {
+  /** The horror build-ups, when there are any: the beat holds its breath in their vacuum. */
+  buildups?: Score["buildups"];
+};
 export type BeatSettingsView = Pick<
   SoundtrackSettings,
   "seed" | "beatStyle" | "beatDynamics" | "beatClimax"
@@ -492,14 +517,21 @@ export function planBeat(
       // lands in time with everything else (at most half a beat from the music's peak).
       const g = Math.round(a.t / stepSec / 4) * 4;
       if (g < 12 || g * stepSec >= score.duration || g >= totalSteps) continue;
-      const R = a.strength >= 0.7 ? 16 : 8;
+      // In a horror build-up the beat falls silent for the whole vacuum (one or two beats),
+      // not just for an eighth, and the big hit then lands out of that silence.
+      const bu = score.buildups?.find(
+        (x) =>
+          x.kind === "arrival" && Math.abs(x.hit - a.t) < score.beat * 0.51,
+      );
+      const gap = bu ? bu.vacuumBeats * 4 : 2;
+      const R = Math.max(a.strength >= 0.7 ? 16 : 8, gap + 4);
       for (let i = g - R; i <= g; i++) mute[i] = 1;
       const bi = Math.min(nBars - 1, Math.floor(g / 16));
       bars[bi].impact = true;
       const barBefore = Math.floor((g - 1) / 16);
       if (barBefore >= 0 && barBefore !== bi) bars[barBefore].impact = true;
       const mood = moodOf(bi);
-      const build = buildSteps(g - R, g - 2);
+      const build = buildSteps(g - R, g - gap);
       build.forEach((pos, k) => {
         const f = k / Math.max(1, build.length - 1);
         push({
@@ -511,7 +543,7 @@ export function planBeat(
         });
       });
       // the thump keeps counting the beats through the build, so a player never loses it
-      for (let pos = g - R; pos <= g - 4; pos += 4)
+      for (let pos = g - R; pos <= g - Math.max(4, gap); pos += 4)
         push({ pos, voice: "kick", vel: 0.85 * mood, heavy: 0, pan: 0 });
       // the landing
       const w = 0.7 + 0.3 * a.strength;
@@ -532,6 +564,20 @@ export function planBeat(
         pan: 0,
         ring: 2.8,
       });
+    }
+  }
+
+  /* ---- a false alarm: the beat is sucked out with the mix, and only a sting follows ---- */
+  if (withDynamics) {
+    for (const b of score.buildups ?? []) {
+      if (b.kind !== "false") continue;
+      const g = Math.round(b.hit / stepSec);
+      const gap = b.vacuumBeats * 4;
+      if (g - gap < 0 || g >= totalSteps || g * stepSec >= score.duration)
+        continue;
+      for (let i = g - gap; i <= g; i++) mute[i] = 1;
+      push({ pos: g, voice: "kick", vel: 0.8, heavy: climax * 0.6, pan: 0 });
+      push({ pos: g, voice: "boom", vel: 0.35, heavy: 1, pan: 0 });
     }
   }
 
@@ -624,6 +670,24 @@ export function planBeat(
         });
       }
     }
+
+    // At the climax, every second bar the beat-3 snare gets a soft ghost note right after it
+    // (still on the eighth-note grid), so the same bar does not repeat note for note.
+    if (
+      bar.tier === 3 &&
+      b % 2 === 1 &&
+      pat.snare[8] > 0 &&
+      pat.snare[10] === 0 &&
+      !mute[t0 + 10] &&
+      !(bar.fill && 10 >= 16 - bar.fillLen)
+    )
+      push({
+        pos: t0 + 10,
+        voice: "snare",
+        vel: 0.3 * gain,
+        heavy: 0,
+        pan: 0.08,
+      });
 
     // the last bar before a chord change gets a small pickup into the downbeat
     if (lastOfChord && bar.tier <= 1 && !bar.fill && !mute[t0 + 14]) {

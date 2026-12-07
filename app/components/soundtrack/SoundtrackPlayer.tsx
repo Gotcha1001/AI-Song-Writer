@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { BeatMap } from "@/app/components/soundtrack/BeatMap";
+import { HorrorMap } from "@/app/components/soundtrack/HorrorMap";
 import { ChordBars } from "@/app/components/soundtrack/ChordBars";
 import type { BeatPlan } from "@/lib/soundtrackBeatPlan";
 import type { Score, ScoreSection } from "@/lib/soundtrackScore";
@@ -429,6 +430,25 @@ export function SoundtrackPlayer({
           <BeatMap
             plan={beatPlan}
             duration={duration}
+            pos={pos}
+            onSeek={seek}
+          />
+        </div>
+      )}
+
+      {score && score.buildups.length > 0 && (
+        <div className="space-y-3 rounded-lg border p-3">
+          <div>
+            <h4 className="text-sm font-bold">Horror build-ups</h4>
+            <p className="text-xs text-muted-foreground">
+              Each build-up counts down in halves to a vacuum and a hit. Click
+              to jump into one.
+            </p>
+          </div>
+          <HorrorMap
+            buildups={score.buildups}
+            duration={duration}
+            beat={score.beat}
             pos={pos}
             onSeek={seek}
           />
