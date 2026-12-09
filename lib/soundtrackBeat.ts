@@ -6,6 +6,11 @@
 // that follow the arc, the fills, crashes and arrival hits) is decided in
 // soundtrackBeatPlan.ts, which has no audio in it.
 //
+// The kick and the snare come from the chosen drum KIT (soundtrackKits.ts): five of them,
+// each with its own proper industrial snare. The backbeat is always a snare, never the
+// high metal ping that used to sit on beat 3. Everything else (tom, tick, hiss, crash,
+// bell) is shared by every kit.
+//
 // Mechanical on purpose:
 //   - every hit sits exactly on the sixteenth-note grid of the bars (no swing, no
 //     human timing), so a live player can lock to it;
@@ -29,6 +34,7 @@ import {
   previewTier,
   type BeatHit,
 } from "@/lib/soundtrackBeatPlan";
+import { kitVoices, snareVariation } from "@/lib/soundtrackKits";
 import type { Score } from "@/lib/soundtrackScore";
 import {
   clank,
@@ -45,6 +51,7 @@ import {
   type Ctx,
 } from "@/lib/soundtrackSynth";
 import type {
+  BeatKit,
   BeatStyle,
   BeatTier,
   SoundtrackSettings,
@@ -78,87 +85,6 @@ function softClip(ctx: Ctx, drive: number): WaveShaperNode {
     curveCache.set(k, c);
   }
   return shaperNode(ctx, c);
-}
-
-/**
- * A dull mechanical thump, like a far-off press: a short low sine drop and a soft body
- * of noise. With `h` (heaviness) it gets harder: more drive, a sub tail and a dull
- * beater click so it still cuts through a wall of sound.
- */
-function pressKick(
-  ctx: Ctx,
-  out: AudioNode,
-  t: number,
-  vel: number,
-  rng: Rng,
-  h = 0,
-): void {
-  const amp = gainNode(ctx, 0);
-  percussiveEnv(amp.gain, t, vel, 0.42 + 0.2 * h, 0.003);
-  amp.connect(softClip(ctx, 1.8 + 2.4 * h)).connect(out);
-  const s = oscNode(ctx, "sine", 122);
-  s.frequency.setValueAtTime(122, t);
-  s.frequency.exponentialRampToValueAtTime(41, t + 0.13);
-  s.connect(amp);
-  s.start(t);
-  s.stop(t + 0.46 + 0.2 * h);
-  // the body: low-passed brown noise, a thud rather than a click
-  const nz = noiseSource(ctx, "brown", t, 0.14, rng);
-  const lp = filterNode(ctx, "lowpass", 280, 0.8);
-  const ng = gainNode(ctx, 0);
-  percussiveEnv(ng.gain, t, vel * 0.9, 0.11, 0.002);
-  nz.connect(lp).connect(ng).connect(out);
-  if (h > 0.05) {
-    const sub = oscNode(ctx, "sine", 64);
-    sub.frequency.setValueAtTime(64, t);
-    sub.frequency.exponentialRampToValueAtTime(32, t + 0.3);
-    const sg = gainNode(ctx, 0);
-    percussiveEnv(sg.gain, t, vel * 0.55 * h, 0.5, 0.004);
-    sub.connect(sg).connect(out);
-    sub.start(t);
-    sub.stop(t + 0.55);
-    const click = noiseSource(ctx, "white", t, 0.04, rng);
-    const cbp = filterNode(ctx, "bandpass", 2600, 0.9);
-    const cg = gainNode(ctx, 0);
-    percussiveEnv(cg.gain, t, vel * 0.45 * h, 0.025, 0.0008);
-    click.connect(cbp).connect(cg).connect(out);
-  }
-}
-
-/** A gated, rattling industrial snare: a short tone, band-passed noise and a metal buzz. */
-function industrialSnare(
-  ctx: Ctx,
-  out: AudioNode,
-  o: { t: number; vel: number; pan: number; h: number },
-  rng: Rng,
-): void {
-  const ring = 0.17 + 0.06 * o.h;
-  const amp = gainNode(ctx, 0);
-  percussiveEnv(amp.gain, o.t, o.vel, ring, 0.001);
-  amp
-    .connect(softClip(ctx, 1.4 + 2 * o.h))
-    .connect(panNode(ctx, o.pan))
-    .connect(out);
-  const body = oscNode(ctx, "triangle", 210);
-  body.frequency.setValueAtTime(210, o.t);
-  body.frequency.exponentialRampToValueAtTime(145, o.t + 0.07);
-  const bg = gainNode(ctx, 0);
-  percussiveEnv(bg.gain, o.t, 0.55, 0.1, 0.001);
-  body.connect(bg).connect(amp);
-  body.start(o.t);
-  body.stop(o.t + 0.12);
-  const nz = noiseSource(ctx, "white", o.t, ring + 0.03, rng);
-  nz.connect(filterNode(ctx, "highpass", 900, 0.7))
-    .connect(filterNode(ctx, "bandpass", 2100, 0.5))
-    .connect(amp);
-  const buzz = filterNode(ctx, "bandpass", 1400, 1.2);
-  buzz.connect(amp);
-  for (const hz of [337, 521]) {
-    const os = oscNode(ctx, "square", hz);
-    os.connect(gainNode(ctx, 0.07)).connect(buzz);
-    os.start(o.t);
-    os.stop(o.t + ring + 0.03);
-  }
 }
 
 /** A pitched metal-pipe tom: a falling sine, an inharmonic overtone and a dull click. */
@@ -298,6 +224,8 @@ interface RenderOpts {
   offset: number;
   stepSec: number;
   level: number;
+  /** The drum kit: the sound of the kick and the snare. */
+  kit: BeatKit;
   darkness: number;
   grit: number;
   seed: number;
@@ -470,8 +398,11 @@ function renderHits(
     return inp;
   };
   const used = new Set(hits.map((h) => h.voice));
+  const kit = kitVoices(o.kit);
   const kickBus = bus(0.1, 0, 0, 0.55);
-  const snareBus = used.has("snare") ? bus(0.6, 0.3, 0.3 * o.grit, 1) : kickBus;
+  const snareBus = used.has("snare")
+    ? bus(kit.snareSend.rev, kit.snareSend.dly, 0.3 * o.grit, 1)
+    : kickBus;
   const tomBus = used.has("tom") ? bus(0.55, 0.35, 0.2 * o.grit, 0.7) : kickBus;
   const clankBus = bus(0.95, 0.5, 0.5 * o.grit, 0.7);
   const tickBus = bus(0.35, 0.65, 0, 0.25);
@@ -493,13 +424,22 @@ function renderHits(
     const t = o.offset + h.pos * o.stepSec;
     switch (h.voice) {
       case "kick":
-        pressKick(ctx, kickBus, t, h.vel, rng, h.heavy);
+        kit.kick(ctx, kickBus, t, h.vel, rng, h.heavy);
         break;
       case "snare":
-        industrialSnare(
+        // a groove snare is tuned a little above the bottom of the range, so that a
+        // crescendo (tune 0 to 1) can climb from below it to above it
+        kit.snare(
           ctx,
           snareBus,
-          { t, vel: h.vel * 0.8, pan: h.pan, h: h.heavy },
+          {
+            t,
+            vel: h.vel * 0.8 * kit.snareTrim,
+            pan: h.pan,
+            h: h.heavy,
+            tune: h.tune ?? 0.3,
+            vary: snareVariation(h.pos),
+          },
           rng,
         );
         break;
@@ -563,6 +503,7 @@ export function buildBeat(
       offset: 0,
       stepSec: plan.stepSec,
       level: s.beatLevel,
+      kit: s.beatKit,
       darkness: s.darkness,
       grit: s.grit,
       seed: s.seed,
@@ -631,6 +572,7 @@ export function previewBeat(
       offset: ctx.currentTime + 0.12,
       stepSec: plan.stepSec,
       level: Math.max(s.beatLevel, 0.4),
+      kit: s.beatKit,
       darkness: s.darkness,
       grit: s.grit,
       seed: s.seed,

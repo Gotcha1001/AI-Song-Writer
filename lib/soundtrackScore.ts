@@ -348,6 +348,7 @@ export function buildScore(s: SoundtrackSettings): Score {
     { duration: D, beat, bar, arrivals, rises },
     s.horror,
     makeRng(`${s.seed}:buildups`),
+    s.horrorMode,
   );
 
   /* ---- the theme ---- */

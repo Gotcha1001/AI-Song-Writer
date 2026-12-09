@@ -326,6 +326,79 @@ export const BEAT_STYLES: ReadonlyArray<{
 ];
 
 /**
+ * The DRUM KIT: the sound of the kick and of the snare (every backbeat, every roll and
+ * every build-up into a peak). The style decides WHAT is played, the kit decides what it
+ * SOUNDS like. The old high, pinging "clonk" on the backbeat is gone from every kit: the
+ * backbeat is always a proper industrial snare, and each kit has its own.
+ */
+export type BeatKit = "press" | "gated" | "machine" | "scrap" | "anvil";
+export const BEAT_KITS: ReadonlyArray<{
+  id: BeatKit;
+  label: string;
+  blurb: string;
+}> = [
+  {
+    id: "press",
+    label: "Press Shop",
+    blurb:
+      "Dull press thump and a dry, rattling gated snare. The original sound",
+  },
+  {
+    id: "gated",
+    label: "Gated Slab",
+    blurb: "Huge 80s-style gated snare: a fat crack that is cut off dead",
+  },
+  {
+    id: "machine",
+    label: "Cold Machine",
+    blurb:
+      "Hard electronic kit: a tight synth kick, a snare with a clap on top",
+  },
+  {
+    id: "scrap",
+    label: "Scrapyard",
+    blurb:
+      "Bit-crushed, distorted and trashy, with debris rattling after each hit",
+  },
+  {
+    id: "anvil",
+    label: "Anvil Hall",
+    blurb:
+      "Cinematic and heavy: a sledgehammer on a steel drum, a deep sub kick",
+  },
+];
+
+/**
+ * How the horror build-ups are built. All three obey a rule that is counted backwards
+ * from the hit, so it is chaos with logic, never random noise.
+ */
+export type HorrorMode = "halving" | "abyss" | "maelstrom";
+export const HORROR_MODES: ReadonlyArray<{
+  id: HorrorMode;
+  label: string;
+  blurb: string;
+}> = [
+  {
+    id: "halving",
+    label: "Halving",
+    blurb:
+      "The original: 16 beats, then 8, 4, 2, 1. The pulse doubles at every step, then the vacuum",
+  },
+  {
+    id: "abyss",
+    label: "Abyss",
+    blurb:
+      "Vast and sucking: long build-ups made of several waves, each one denser and falling lower, with a gasp between them and a long final vacuum",
+  },
+  {
+    id: "maelstrom",
+    label: "Maelstrom",
+    blurb:
+      "Overwhelming: the steps are Fibonacci lengths (13, 8, 5, 3, 2, 1, 1) and prime rhythms (2, 3, 5, 7, 11, 13 against the beat) all landing on the same hit",
+  },
+];
+
+/**
  * How heavy the beat is in a given bar. The beat climbs and falls through these
  * with the intensity of the arc, so it is sparse in the quiet parts and at its
  * heaviest at the climax.
@@ -387,6 +460,8 @@ export interface SoundtrackSettings {
   /** Add the industrial drum beat to the render. */
   beat: boolean;
   beatStyle: BeatStyle;
+  /** The sound of the kick and snare. The style decides what is played, the kit what it sounds like. */
+  beatKit: BeatKit;
   /** Level of the beat, 0..1. Kept low by design: it sits behind the music. */
   beatLevel: number;
   /**
@@ -414,6 +489,8 @@ export interface SoundtrackSettings {
    * slammed back on the hit. Higher = longer, denser, more dissonant, deeper vacuum.
    */
   horror: number;
+  /** How the horror build-ups are built (only matters when `horror` is above 0). */
+  horrorMode: HorrorMode;
   /** Show the chord of every bar, and follow the playhead, in the player. */
   showChords: boolean;
 }
@@ -450,6 +527,8 @@ const layers = (
 
 export type PresetId =
   | "dread"
+  | "abyss"
+  | "maelstrom"
   | "zimmer"
   | "ghosts"
   | "blackmesa"
@@ -472,12 +551,14 @@ export type KeptSettings = Pick<
   | "sampleRate"
   | "beat"
   | "beatStyle"
+  | "beatKit"
   | "beatLevel"
   | "beatDynamics"
   | "beatClimax"
   | "beatBreath"
   | "beatDirt"
   | "horror"
+  | "horrorMode"
   | "showChords"
 >;
 
@@ -488,12 +569,14 @@ export interface SoundtrackPreset {
   blurb: string;
   settings: Omit<
     SoundtrackSettings,
-    keyof KeptSettings | "progression" | "horror"
+    keyof KeptSettings | "progression" | "horror" | "horrorMode"
   > & {
     /** A progression that suits this style. Omit for "auto". */
     progression?: string;
     /** Horror build-ups for this style. Omit to keep what the person has chosen. */
     horror?: number;
+    /** How those build-ups are built. Omit to keep what the person has chosen. */
+    horrorMode?: HorrorMode;
   };
 }
 
@@ -970,6 +1053,88 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
       motion: 0.8,
     },
   },
+  {
+    id: "abyss",
+    label: "The Abyss",
+    tag: "Vast sucking build-ups",
+    blurb:
+      "A near-silent drone, then one enormous build-up made of waves that each fall lower and press harder, a gasp between them, ending in a long vacuum that swallows the mix before it is slammed back.",
+    settings: {
+      progression: "phrygian-ghosts",
+      keyRoot: 2,
+      mode: "phrygian",
+      tempo: 52,
+      arc: "crescendo",
+      motifVoice: "musicbox",
+      pulseStyle: "heartbeat",
+      horror: 0.9,
+      horrorMode: "abyss",
+      layers: layers({
+        pads: 0.3,
+        drone: 1,
+        pulse: 0.3,
+        motif: 0.2,
+        bells: 0.15,
+        braams: 0.8,
+        impacts: 0.7,
+        risers: 0.7,
+        scrapes: 0.4,
+        machinery: 0.35,
+        movers: 0.4,
+        whispers: 0.5,
+        air: 0.6,
+        subs: 1,
+        choir: 0.35,
+        ether: 0.5,
+        tides: 0.5,
+      }),
+      space: 1,
+      grit: 0.45,
+      darkness: 0.7,
+      motion: 0.85,
+    },
+  },
+  {
+    id: "maelstrom",
+    label: "Maelstrom",
+    tag: "Logical chaos, overwhelming",
+    blurb:
+      "Every step is a Fibonacci length and every new layer is a prime rhythm against the beat, 2, 3, 5, 7, 11, 13, all converging on one hit. Dense, dissonant and strictly counted.",
+    settings: {
+      progression: "phrygian-ghosts",
+      keyRoot: 6,
+      mode: "phrygian",
+      tempo: 66,
+      arc: "spiral",
+      motifVoice: "bell",
+      pulseStyle: "heartbeat",
+      horror: 0.95,
+      horrorMode: "maelstrom",
+      layers: layers({
+        pads: 0.3,
+        drone: 0.9,
+        pulse: 0.45,
+        motif: 0.3,
+        bells: 0.3,
+        braams: 0.75,
+        impacts: 0.7,
+        risers: 0.65,
+        scrapes: 0.6,
+        machinery: 0.65,
+        movers: 0.6,
+        whispers: 0.55,
+        air: 0.5,
+        subs: 0.85,
+        choir: 0.25,
+        ether: 0.35,
+        tides: 0.3,
+      }),
+      space: 0.85,
+      grit: 0.6,
+      darkness: 0.6,
+      motion: 0.9,
+    },
+  },
 ];
 
 export function presetById(id: PresetId): SoundtrackPreset {
@@ -988,6 +1153,7 @@ export function settingsFromPreset(
     sampleRate: keep?.sampleRate ?? 44100,
     beat: keep?.beat ?? false,
     beatStyle: keep?.beatStyle ?? "piston",
+    beatKit: keep?.beatKit ?? "press",
     beatLevel: keep?.beatLevel ?? 0.5,
     beatDynamics: keep?.beatDynamics ?? 0.7,
     beatClimax: keep?.beatClimax ?? 0.7,
@@ -998,6 +1164,7 @@ export function settingsFromPreset(
     progression: p.settings.progression ?? "auto",
     // a style can switch horror on (Absolute dread); every other style leaves it as chosen
     horror: p.settings.horror ?? keep?.horror ?? 0,
+    horrorMode: p.settings.horrorMode ?? keep?.horrorMode ?? "halving",
     layers: { ...p.settings.layers },
   };
 }
@@ -1053,12 +1220,14 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     // settings saved before the play-along options existed simply get "off"
     beat: raw.beat === true,
     beatStyle: oneOf(raw.beatStyle, BEAT_STYLES, d.beatStyle),
+    beatKit: oneOf(raw.beatKit, BEAT_KITS, d.beatKit),
     beatLevel: num(raw.beatLevel, 0, 1, d.beatLevel),
     beatDynamics: num(raw.beatDynamics, 0, 1, d.beatDynamics),
     beatClimax: num(raw.beatClimax, 0, 1, d.beatClimax),
     beatBreath: num(raw.beatBreath, 0, 1, d.beatBreath),
     beatDirt: num(raw.beatDirt, 0, 1, d.beatDirt),
     horror: num(raw.horror, 0, 1, 0),
+    horrorMode: oneOf(raw.horrorMode, HORROR_MODES, d.horrorMode),
     showChords: raw.showChords === true,
   };
 }

@@ -40,10 +40,12 @@ import { HorrorMap } from "@/app/components/soundtrack/HorrorMap";
 import { BeatPatternGrid } from "@/app/components/soundtrack/BeatPatternGrid";
 import {
   ARC_OPTIONS,
+  BEAT_KITS,
   BEAT_STYLES,
   DURATION_MAX,
   DURATION_MIN,
   KEY_NAMES,
+  HORROR_MODES,
   LAYERS,
   MODES,
   MOTIF_VOICES,
@@ -263,11 +265,14 @@ export function SoundtrackStudio() {
           sampleRate: settings.sampleRate,
           beat: settings.beat,
           beatStyle: settings.beatStyle,
+          beatKit: settings.beatKit,
           beatLevel: settings.beatLevel,
           beatDynamics: settings.beatDynamics,
           beatClimax: settings.beatClimax,
           beatBreath: settings.beatBreath,
           beatDirt: settings.beatDirt,
+          horror: settings.horror,
+          horrorMode: settings.horrorMode,
           showChords: settings.showChords,
         }),
       ),
@@ -283,12 +288,15 @@ export function SoundtrackStudio() {
   const beatPlan = settings.beat ? planBeat(score, settings) : null;
   const beatStyleLabel = (id: string) =>
     BEAT_STYLES.find((b) => b.id === id)?.label ?? id;
+  const beatKitLabel = (id: string) =>
+    BEAT_KITS.find((b) => b.id === id)?.label ?? id;
   // the beat is part of the rendered file, so changing it needs a new render
   const beatChanged =
     rendered !== null &&
     (rendered.used.beat !== settings.beat ||
       (settings.beat &&
         (rendered.used.beatStyle !== settings.beatStyle ||
+          rendered.used.beatKit !== settings.beatKit ||
           rendered.used.beatLevel !== settings.beatLevel ||
           rendered.used.beatDynamics !== settings.beatDynamics ||
           rendered.used.beatClimax !== settings.beatClimax ||
@@ -542,6 +550,25 @@ export function SoundtrackStudio() {
               : `${Math.round(settings.horror * 100)}%`
           }
         />
+        {settings.horror > 0.01 && (
+          <div className="space-y-2">
+            <p className="text-sm font-bold">How the build-ups are built</p>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {HORROR_MODES.map((m) => (
+                <Tile
+                  key={m.id}
+                  selected={settings.horrorMode === m.id}
+                  onClick={() => update({ horrorMode: m.id })}
+                >
+                  <span className="block font-bold">{m.label}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {m.blurb}
+                  </span>
+                </Tile>
+              ))}
+            </div>
+          </div>
+        )}
         {settings.horror > 0.01 && score.buildups.length > 0 && (
           <HorrorMap
             buildups={score.buildups}
@@ -651,6 +678,30 @@ export function SoundtrackStudio() {
                       </span>
                     </Tile>
                   ))}
+                </div>
+                <div className="space-y-2">
+                  <p className="text-sm font-bold">Drum kit</p>
+                  <p className="text-xs text-muted-foreground">
+                    The style decides what is played, the kit decides what the
+                    kick and the snare sound like. Every kit has a proper
+                    industrial snare on the backbeat and in every crescendo,
+                    which is tuned up as it climbs. Press Hear below to audition
+                    a kit.
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {BEAT_KITS.map((k) => (
+                      <Tile
+                        key={k.id}
+                        selected={settings.beatKit === k.id}
+                        onClick={() => update({ beatKit: k.id })}
+                      >
+                        <span className="block font-bold">{k.label}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {k.blurb}
+                        </span>
+                      </Tile>
+                    ))}
+                  </div>
                 </div>
                 <BeatPatternGrid settings={settings} />
                 <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
@@ -844,7 +895,7 @@ export function SoundtrackStudio() {
           }
           beatLabel={
             rendered.used.beat
-              ? `drum beat: ${beatStyleLabel(rendered.used.beatStyle)}`
+              ? `drum beat: ${beatStyleLabel(rendered.used.beatStyle)}, ${beatKitLabel(rendered.used.beatKit)} kit`
               : undefined
           }
         />
