@@ -23,8 +23,10 @@
 //              and a new PRIME rhythm (2, 3, 5, 7, 11, 13 against the beat) enters at each
 //              one. Every lane is counted back from the hit, so they all land on it together.
 //
-// The hit itself sits on a beat, and arrivals are snapped to the beat grid in the score
-// when horror is on, so every layer (and the drum beat) lands together.
+// There is exactly ONE build-up in a piece (the biggest peak). Everything else is soundscape,
+// so the build-up means something. Its vacuum is long (3 to 6 beats) so the silence before
+// the hit has room to be felt, and the hit sits on the first beat of a bar (the score snaps
+// arrivals to the bar when horror is on), so the drums and every layer come back in time.
 import { clamp, type Rng } from "@/lib/soundtrackMath";
 import type { HorrorMode } from "@/lib/soundtrackTypes";
 
@@ -57,7 +59,7 @@ export interface Buildup {
   strength: number;
   /** Whole length in beats, vacuum included. */
   beats: number;
-  /** Beats of vacuum at the end (1 or 2). */
+  /** Beats of vacuum at the end (2 to 6). */
   vacuumBeats: number;
   stages: BuildupStage[];
   /** How deeply the vacuum sucks the rest of the mix out, 0..1. */
@@ -124,16 +126,19 @@ function make(
   beat: number,
   mode: HorrorMode = "halving",
 ): Buildup {
+  // a long, empty vacuum: the space before the hit is what makes the hit
   const vacuumBeats =
     mode === "abyss" && beats >= 20
       ? horror >= 0.8
-        ? 4
+        ? 6
         : horror >= 0.5
-          ? 3
-          : 2
-      : horror >= 0.5 && beats >= 16
-        ? 2
-        : 1;
+          ? 5
+          : 4
+      : beats >= 16
+        ? horror >= 0.5
+          ? 4
+          : 3
+        : 2;
   const start = hit - beats * beat;
   const sub = maxSubdiv(beat);
   const body = beats - vacuumBeats;
@@ -195,8 +200,9 @@ export function planBuildups(
   const h = clamp(horror, 0, 1);
   if (h < 0.02) return [];
   const { beat, bar, duration } = v;
+  // the seeded generator is kept in the signature: the plan is a rule, not a roll of dice
+  void rng;
   const out: Buildup[] = [];
-  let prevHit = -Infinity;
 
   const arrivals = [...v.arrivals]
     .filter((a) => a.strength >= 0.45 && a.t < duration - 2 * beat)
@@ -211,38 +217,17 @@ export function planBuildups(
     let n = clamp(
       Math.round(want / beat / 4) * 4,
       mode === "abyss" ? 24 : 8,
-      mode === "abyss" ? 96 : 64,
+      mode === "abyss" ? 64 : 40,
     );
-    // leave two bars of air after the previous hit, and one bar after the start
-    const room =
-      Math.floor((a.t - Math.max(prevHit + 2 * bar, bar)) / beat / 4) * 4;
+    // leave one bar of air after the start
+    const room = Math.floor((a.t - bar) / beat / 4) * 4;
     n = Math.min(n, room);
     if (n < 8) continue;
     out.push(make("arrival", a.t, n, a.strength, h, beat, mode));
-    prevHit = a.t;
   }
 
-  // Chaos with a rule: in a long stretch with no build-up, at high horror, one that is
-  // sucked out and then does NOT deliver. Only a sting. It leaves you braced for nothing.
-  if (h >= 0.6) {
-    const edges = [
-      { hit: 0, kind: "start" },
-      ...out.map((b) => ({ hit: b.hit, kind: "hit" })),
-      { hit: duration, kind: "end" },
-    ];
-    for (let i = 0; i < edges.length - 1; i++) {
-      const from = edges[i].hit;
-      // the next real build-up (if any) starts earlier than its hit
-      const next = out.find((b) => b.hit === edges[i + 1].hit);
-      const to = next ? next.start : duration - 2 * bar;
-      if (to - from < 40) continue;
-      const at = from + (to - from) * rng.range(0.4, 0.6);
-      const hit = Math.round(at / beat) * beat;
-      const beats = 12;
-      if (hit - beats * beat < from + 2 * bar) continue;
-      out.push(make("false", hit, beats, 0.5, h, beat, mode));
-    }
-    out.sort((a, b) => a.hit - b.hit);
-  }
-  return out;
+  // ONE build-up per piece: the biggest peak (and, on a tie, the one with most room to
+  // build). The other peaks still land, but without a build-up before them.
+  out.sort((a, b) => b.strength - a.strength || b.beats - a.beats);
+  return out.slice(0, 1);
 }

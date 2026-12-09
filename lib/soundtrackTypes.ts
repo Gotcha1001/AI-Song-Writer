@@ -22,6 +22,7 @@ export const LAYER_IDS = [
   "machinery",
   "movers",
   "whispers",
+  "voices",
   "air",
 ] as const;
 export type LayerId = (typeof LAYER_IDS)[number];
@@ -118,6 +119,12 @@ export const LAYERS: ReadonlyArray<{
     id: "whispers",
     label: "Whispers",
     blurb: "Alien, breathy voices drifting in the dark",
+  },
+  {
+    id: "voices",
+    label: "Murmuring voices",
+    blurb:
+      "Half-heard talking in the dark: layered, repeated, drowned in echo and sometimes broken up. Never clear, never words",
   },
   {
     id: "air",
@@ -484,9 +491,10 @@ export interface SoundtrackSettings {
   beatDirt: number;
   /**
    * Horror build-ups, 0..1 (0 = off). Works on top of ANY style: the composition gains
-   * structured build-ups (a count of beats that halves while the pulse doubles, one new
-   * layer entering at every step) that end with the whole mix being sucked out and then
-   * slammed back on the hit. Higher = longer, denser, more dissonant, deeper vacuum.
+   * ONE structured build-up (a count of beats that halves while the pulse doubles, one new
+   * layer entering at every step) that ends with a long vacuum, the whole mix sucked out,
+   * and is then slammed back on the hit. Around it the piece gains a sparse horror
+   * soundscape (groans, breaths, a far heartbeat). Higher = longer, denser, deeper vacuum.
    */
   horror: number;
   /** How the horror build-ups are built (only matters when `horror` is above 0). */
@@ -684,6 +692,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         machinery: 0.85,
         movers: 0.9,
         whispers: 0.45,
+        voices: 0.4,
         air: 0.65,
         subs: 0.8,
         choir: 0.3,
@@ -863,6 +872,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         scrapes: 0.15,
         movers: 0.3,
         whispers: 0.5,
+        voices: 0.45,
         air: 0.45,
         subs: 0.2,
         choir: 0.2,
@@ -1041,6 +1051,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         machinery: 0.5,
         movers: 0.45,
         whispers: 0.6,
+        voices: 0.55,
         air: 0.55,
         subs: 0.9,
         choir: 0.3,
@@ -1123,6 +1134,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         machinery: 0.65,
         movers: 0.6,
         whispers: 0.55,
+        voices: 0.5,
         air: 0.5,
         subs: 0.85,
         choir: 0.25,

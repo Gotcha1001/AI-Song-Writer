@@ -19,6 +19,10 @@
 //
 // Every pulse sits on a subdivision of the beat, so it is chaos with a rule, not noise.
 //
+// There is only ONE build-up in a piece, followed by a long vacuum. The rest of the horror is
+// a sparse soundscape (see `scape` at the bottom): groans, breaths, a far heartbeat, creaks and
+// dissonant swells that come and go through the whole piece and keep clear of the build-up.
+//
 // Two more modes build on the same layers (see soundtrackBuildups.ts for the structure):
 //   abyss      one long inhale PER WAVE, a gasp between waves (the mix dips and comes back a
 //              little lower each time), a descending Shepard glissando (the pull of a gravity
@@ -42,6 +46,7 @@ import { degreeToMidi, type Score } from "@/lib/soundtrackScore";
 import type { Buildup, BuildupStage } from "@/lib/soundtrackBuildups";
 import type { SoundtrackSettings } from "@/lib/soundtrackTypes";
 import {
+  bell,
   filterNode,
   gainNode,
   noiseSource,
@@ -375,7 +380,7 @@ function playStage(
         ping(ctx, out, {
           t,
           hz: midiToHz(note(deg) + 24),
-          level: 0.05 * ramp * real * (0.6 + 0.4 * (k / n)),
+          level: 0.035 * ramp * real * (0.6 + 0.4 * (k / n)),
           pan: LANE_PAN[lane],
         });
       }
@@ -383,15 +388,16 @@ function playStage(
   }
 
   /* a drum roll and metal screams as it gets close */
-  if (h >= 0.35 && i >= 3) {
-    const per = beat / Math.min(st.subdiv, 4);
+  // (only in the last short stages, never faster than eighths, and softer than it was)
+  if (h >= 0.35 && i >= 3 && st.beats <= 4) {
+    const per = beat / Math.min(st.subdiv, 2);
     const n = Math.floor((st.beats * beat) / per);
     for (let k = 0; k < n; k++)
       taiko(
         ctx,
         out,
         st.t0 + k * per,
-        (0.25 + 0.55 * (k / n)) * ramp * real,
+        (0.2 + 0.4 * (k / n)) * ramp * real,
         rng,
         0.9,
       );
@@ -528,10 +534,9 @@ function playBuildup(c: Ctxs, b: Buildup): void {
   /* the vacuum: one last slow thump, then only a thin ringing that grows in the silence */
   if (b.vacuumBeats >= 1) {
     heart(ctx, out, vac0, 0.5 * real);
-    // the long vacuum of the abyss keeps one slow, fading thump on every beat of it
-    if (abyss)
-      for (let k = 1; k < b.vacuumBeats; k++)
-        heart(ctx, out, vac0 + k * beat, 0.5 * real * (1 - k / b.vacuumBeats));
+    // the long vacuum keeps one slow, fading thump on every beat of it, and nothing else
+    for (let k = 1; k < b.vacuumBeats; k++)
+      heart(ctx, out, vac0 + k * beat, 0.4 * real * (1 - k / b.vacuumBeats));
     const ring = oscNode(ctx, "sine", 4400);
     const rg = gainNode(ctx, 0);
     rg.gain.setValueAtTime(0, vac0);
@@ -562,14 +567,129 @@ function playBuildup(c: Ctxs, b: Buildup): void {
   }
 }
 
-/** Add every planned horror build-up to the graph. */
+/* ------------------------------------------------------------------------- */
+/*                                 the soundscape                            */
+/* ------------------------------------------------------------------------- */
+
+/** A groan: two detuned saws sinking a little, through a low-pass that opens and closes. */
+function groan(
+  ctx: Ctx,
+  out: AudioNode,
+  o: { t: number; dur: number; hz: number; level: number; pan: number },
+): void {
+  const lp = filterNode(ctx, "lowpass", 220, 2.5);
+  lp.frequency.setValueAtTime(220, o.t);
+  lp.frequency.exponentialRampToValueAtTime(700, o.t + o.dur * 0.5);
+  lp.frequency.exponentialRampToValueAtTime(180, o.t + o.dur);
+  const g = gainNode(ctx, 0);
+  sweepParam(g.gain, o.t, o.dur, (x) => o.level * bell(x), 64);
+  lp.connect(g).connect(panNode(ctx, o.pan)).connect(out);
+  const nodes: AudioScheduledSourceNode[] = [];
+  for (const d of [-9, 9]) {
+    const os = oscNode(ctx, "sawtooth", o.hz, d);
+    os.frequency.setValueAtTime(o.hz, o.t);
+    os.frequency.exponentialRampToValueAtTime(o.hz * 0.89, o.t + o.dur);
+    os.connect(lp);
+    os.start(o.t);
+    nodes.push(os);
+  }
+  stopAt(nodes, o.t + o.dur + 0.05);
+}
+
+/**
+ * The horror soundscape: sparse, slow things in the dark through the WHOLE piece (groans, a
+ * breath, a far heartbeat, a creak, a dissonant swell). This is where the horror lives; the
+ * one build-up is only its peak. Every event keeps clear of the build-up and its vacuum.
+ */
+function scape(c: Ctxs): void {
+  const { ctx, s, score, out, rng } = c;
+  const h = s.horror;
+  const beat = score.beat;
+  const note = (deg: number) => degreeToMidi(deg, score.tonicPc, score.scale);
+  const blocked = (t: number, dur: number) =>
+    score.buildups.some((b) => t + dur > b.start - 2 * beat && t < b.hit + 6);
+  const kinds = ["groan", "breath", "heart", "creak", "swell"] as const;
+  let t = rng.range(6, 12);
+  while (t < score.duration - 6) {
+    const I = score.intensity(t);
+    const sc = (0.5 + 0.5 * I) * (0.4 + 0.6 * h);
+    const kind = rng.weighted(kinds, [3, 3, 2, 2, 2]);
+    let dur = 4;
+    if (kind === "groan") dur = rng.range(6, 11);
+    else if (kind === "breath") dur = rng.range(2.5, 4);
+    else if (kind === "heart") dur = rng.range(5, 9);
+    else if (kind === "creak") dur = rng.range(2, 4);
+    else dur = rng.range(7, 12);
+    if (blocked(t, dur)) {
+      t += 4;
+      continue;
+    }
+    if (kind === "groan") {
+      groan(ctx, out, {
+        t,
+        dur,
+        hz: midiToHz(note(rng.pick([0, 0, 1, 3, 4])) - 12),
+        level: 0.16 * sc,
+        pan: rng.range(-0.7, 0.7),
+      });
+    } else if (kind === "breath") {
+      // in, and then out
+      inhale(ctx, out, { t, dur, level: 0.3 * sc }, rng);
+      bloom(ctx, out, { t: t + dur, vel: 0.1 * sc, dur: 2.2 }, rng);
+      dur += 2.2;
+    } else if (kind === "heart") {
+      // a far heartbeat that slows and dies
+      const per = rng.range(1.0, 1.5);
+      const n = Math.floor(dur / per);
+      for (let k = 0; k < n; k++) {
+        const tk = t + k * per * (1 + 0.04 * k);
+        const fade = 1 - k / n;
+        heart(ctx, out, tk, 0.4 * sc * fade);
+        heart(ctx, out, tk + 0.3 * per, 0.22 * sc * fade);
+      }
+    } else if (kind === "creak") {
+      noiseSweep(
+        ctx,
+        out,
+        {
+          t,
+          dur,
+          from: rng.range(280, 420),
+          to: rng.range(650, 1100),
+          level: 0.12 * sc,
+          pan0: rng.range(-0.8, 0.8),
+          pan1: rng.range(-0.8, 0.8),
+        },
+        rng,
+      );
+    } else {
+      // a held, dissonant swell: neighbouring notes of the mode, slowly opening
+      cluster(
+        ctx,
+        out,
+        {
+          t0: t,
+          t1: t + dur,
+          midis: [0, 1, -1].map((d) => note(d)),
+          level: 0.13 * sc,
+          beat,
+          subdiv: 1,
+          gate: false,
+        },
+        rng,
+      );
+    }
+    t += dur + rng.range(6, 16) * lerp(1.5, 0.8, h);
+  }
+}
+
+/** Add the horror build-up (there is one at most) and the horror soundscape to the graph. */
 export function buildHorror(
   ctx: Ctx,
   s: SoundtrackSettings,
   score: Score,
   m: HorrorSends,
 ): void {
-  if (!score.buildups.length) return;
   const rng = makeRng(`${s.seed}:horror`);
   const level = (0.3 + 0.7 * s.horror) * dbToGain(HORROR_CAL_DB);
   const input = gainNode(ctx, level);
@@ -582,4 +702,6 @@ export function buildHorror(
   input.connect(gainNode(ctx, 0.12)).connect(m.dlyIn);
   const c: Ctxs = { ctx, s, score, out: input, m, rng };
   for (const b of score.buildups) playBuildup(c, b);
+  // the soundscape around it, from its own random stream so it never changes the build-up
+  scape({ ...c, rng: makeRng(`${s.seed}:scape`) });
 }

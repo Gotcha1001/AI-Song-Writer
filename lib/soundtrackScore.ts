@@ -203,8 +203,10 @@ export interface Score {
   melody: ScoreNote[];
   arrivals: Arrival[];
   rises: Rise[];
-  /** The structured horror build-ups (empty unless the horror setting is on). */
+  /** The structured horror build-up (at most one, and none unless the horror setting is on). */
   buildups: Buildup[];
+  /** True when the horror setting is on (even if no peak was big enough for a build-up). */
+  horrorOn: boolean;
   /** Intensity 0..1 at time t (seconds). */
   intensity(t: number): number;
 }
@@ -336,9 +338,10 @@ export function buildScore(s: SoundtrackSettings): Score {
     const [x0, y0] = arc.frames[i];
     const [x1, y1] = arc.frames[i + 1];
     if (y1 - y0 >= 0.2) {
-      // With horror on, every arrival lands exactly on a beat, so the build-up, the braam, the
-      // boom and the drum beat all hit together instead of a few hundredths apart.
-      const at = s.horror > 0.02 ? Math.round((x1 * D) / beat) * beat : x1 * D;
+      // With horror on, every arrival lands exactly on the first beat of a bar, so the
+      // build-up, the braam, the boom and the drum beat all hit together, and the groove
+      // comes back in on the one instead of in the middle of a bar.
+      const at = s.horror > 0.02 ? Math.round((x1 * D) / bar) * bar : x1 * D;
       rises.push({ start: x0 * D, end: at, to: y1 });
       arrivals.push({ t: at, strength: y1 });
     }
@@ -377,6 +380,7 @@ export function buildScore(s: SoundtrackSettings): Score {
     arrivals,
     rises,
     buildups,
+    horrorOn: s.horror > 0.02,
     intensity,
   };
 }

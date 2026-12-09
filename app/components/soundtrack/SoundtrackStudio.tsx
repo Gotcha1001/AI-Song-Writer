@@ -540,8 +540,8 @@ export function SoundtrackStudio() {
 
       <div className="space-y-3 rounded-lg border p-3">
         <SliderRow
-          label="Horror build-ups"
-          hint="Start from any style, then turn this up. The piece gains structured build-ups: a count of beats that halves while the pulse doubles, with one new layer entering at every step (heartbeat, a long sucking inhale, dissonant clusters, then 3, 5 and 7 against the beat). Each ends in a vacuum that sucks the whole mix into near silence, then slams it back on the hit. Higher = longer, denser, deeper."
+          label="Horror"
+          hint="Start from any style, then turn this up. The piece gains a sparse horror soundscape (groans, breaths, a far heartbeat, creaks) and ONE structured build-up: a count of beats that halves while the pulse doubles, with one new layer entering at every step (heartbeat, a long sucking inhale, dissonant clusters, then 3, 5 and 7 against the beat). It ends in a long vacuum that sucks the whole mix into near silence, then slams it back on the hit, on the first beat of a bar. Higher = longer, denser, deeper."
           value={Math.round(settings.horror * 100)}
           onChange={(v) => update({ horror: v / 100 })}
           display={
@@ -552,7 +552,7 @@ export function SoundtrackStudio() {
         />
         {settings.horror > 0.01 && (
           <div className="space-y-2">
-            <p className="text-sm font-bold">How the build-ups are built</p>
+            <p className="text-sm font-bold">How the build-up is built</p>
             <div className="grid gap-2 sm:grid-cols-3">
               {HORROR_MODES.map((m) => (
                 <Tile

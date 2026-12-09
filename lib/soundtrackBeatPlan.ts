@@ -417,8 +417,10 @@ export type BeatScoreView = Pick<
   | "arrivals"
   | "intensity"
 > & {
-  /** The horror build-ups, when there are any: the beat holds its breath in their vacuum. */
+  /** The horror build-up, when there is one: the beat holds its breath in its vacuum. */
   buildups?: Score["buildups"];
+  /** Horror is on: only the one planned build-up gets a drum roll. */
+  horrorOn?: boolean;
 };
 export type BeatSettingsView = Pick<
   SoundtrackSettings,
@@ -459,13 +461,14 @@ function rollSteps(from: number, to: number, g: number): RollStep[] {
 
 /**
  * The snares of a crescendo inside a horror build-up: they follow its stages, so the
- * drums double their pulse exactly when everything else does (1, 2, 4, 8 per beat, never
- * faster than eight so the snares do not blur). Gaps between waves stay silent.
+ * drums follow the pulse of the stage (1, then 2 per beat, never faster than eighths so the
+ * roll stays clear and in time). Gaps between waves stay silent.
  */
 function stageSteps(stages: BuildupStage[], stepSec: number): RollStep[] {
   const out: RollStep[] = [];
   for (const st of stages) {
-    const sub = Math.min(st.subdiv, 8);
+    // never faster than eighths: a roll that keeps doubling is what made the build-ups too much
+    const sub = Math.min(st.subdiv, 2);
     const first = Math.round(st.t0 / stepSec / 4) * 4;
     const n = Math.floor(st.beats * sub);
     for (let k = 0; k < n; k++) {
@@ -583,14 +586,37 @@ export function planBeat(
         (x) =>
           x.kind === "arrival" && Math.abs(x.hit - a.t) < score.beat * 0.51,
       );
+      // With horror on there is ONE build-up per piece. The other peaks just land: a hit and a
+      // boom, no roll and no gap, so the drums do not keep building and falling away.
+      if (score.horrorOn && !bu) {
+        const w0 = 0.55 + 0.25 * a.strength;
+        const bi0 = Math.min(nBars - 1, Math.floor(g / 16));
+        bars[bi0].impact = true;
+        push({
+          pos: g,
+          voice: "kick",
+          vel: w0,
+          heavy: climax * 0.7,
+          pan: 0,
+        });
+        push({
+          pos: g,
+          voice: "boom",
+          vel: w0 * (0.4 + 0.4 * climax),
+          heavy: 1,
+          pan: 0,
+        });
+        continue;
+      }
       const gap = bu ? bu.vacuumBeats * 4 : 2;
       let R = Math.max(a.strength >= 0.7 ? 24 : 12, gap + 4);
-      // In a horror build-up the crescendo takes over at the first stage that is eight
-      // beats or shorter, and follows the stages of the build-up from there on.
+      // In a horror build-up the drums stay out until the last stage that is four beats or
+      // shorter, and follow the stages of the build-up from there on: a short roll, then the
+      // long silence of the vacuum.
       let stages: BuildupStage[] = [];
       if (bu) {
         const takeover =
-          bu.stages.find((st) => st.beats <= 8 && st.layer >= 1) ??
+          bu.stages.find((st) => st.beats <= 4 && st.layer >= 1) ??
           bu.stages[bu.stages.length - 1];
         stages = bu.stages.filter((st) => st.t0 >= takeover.t0 - 1e-6);
         R = Math.max(R, g - Math.round(takeover.t0 / stepSec / 4) * 4);
@@ -632,6 +658,16 @@ export function planBeat(
           push({ pos, voice: "kick", vel: 0.85 * mood, heavy: 0, pan: 0 });
       // the landing
       const w = 0.7 + 0.3 * a.strength;
+      // after a horror hit the groove stays out for a moment (until beat 3, or until the
+      // next bar after an abyss), so the hit rings in the space it made and the groove
+      // comes back exactly on a beat
+      if (bu)
+        for (
+          let i = g + 1;
+          i < g + (bu.mode === "abyss" ? 16 : 8) && i < mute.length;
+          i++
+        )
+          mute[i] = 1;
       push({ pos: g, voice: "kick", vel: 1.3 * w, heavy: climax, pan: 0 });
       push({
         pos: g,
@@ -712,6 +748,8 @@ export function planBeat(
   for (const bar of bars) {
     if (!bar.crash) continue;
     if (impactBeat.has(bar.index * 16)) continue;
+    // nothing rings in a vacuum: a crash on a bar line inside it would break the silence
+    if (mute[bar.index * 16]) continue;
     push({
       pos: bar.index * 16,
       voice: "crash",
@@ -859,7 +897,11 @@ export function planBeat(
     }
 
     // on every chord change, a low metal bell rings the new root: you hear where the harmony moves
-    if (chordStart) {
+    // (but not inside a vacuum, unless it is the hit itself that changes the chord)
+    const inVacuum =
+      mute[t0] === 1 &&
+      !hits.some((h) => h.voice === "boom" && Math.round(h.pos) === t0);
+    if (chordStart && !inVacuum) {
       const chord =
         score.chords[Math.min(Math.floor(b / bpc), score.chords.length - 1)];
       push({

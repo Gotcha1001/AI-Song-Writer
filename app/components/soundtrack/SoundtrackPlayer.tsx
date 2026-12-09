@@ -9,11 +9,17 @@ import { Download, Loader2, Pause, Play, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 import { BeatMap } from "@/app/components/soundtrack/BeatMap";
 import { HorrorMap } from "@/app/components/soundtrack/HorrorMap";
 import { ChordBars } from "@/app/components/soundtrack/ChordBars";
 import type { BeatPlan } from "@/lib/soundtrackBeatPlan";
 import type { Score, ScoreSection } from "@/lib/soundtrackScore";
+import {
+  browserVoiceSupported,
+  planBrowserVoice,
+  startBrowserVoice,
+} from "@/lib/soundtrackBrowserVoice";
 import { wavBlob, wavByteLength, type WavBits } from "@/lib/wav";
 
 interface Props {
@@ -97,6 +103,14 @@ export function SoundtrackPlayer({
   const [pos, setPos] = useState(0);
   const [volume, setVolume] = useState(80);
   const [encoding, setEncoding] = useState<WavBits | null>(null);
+  // the optional live voice from the browser (never part of the downloaded file)
+  const [browserVoice, setBrowserVoice] = useState(false);
+  // goes up on every play and every seek, so the voice restarts from the new position
+  const [session, setSession] = useState(0);
+  const voiceCues = useMemo(
+    () => (score ? planBrowserVoice(seed, score) : []),
+    [score, seed],
+  );
 
   const ctxRef = useRef<AudioContext | null>(null);
   const gainRef = useRef<GainNode | null>(null);
@@ -163,6 +177,7 @@ export function SoundtrackPlayer({
       srcRef.current = src;
       startedAtRef.current = ctx.currentTime - start;
       offsetRef.current = start;
+      setSession((n) => n + 1);
       setPlaying(true);
     },
     [buffer, duration, ensureContext, stopSource],
@@ -199,6 +214,17 @@ export function SoundtrackPlayer({
   useEffect(() => {
     if (gainRef.current) gainRef.current.gain.value = volume / 100;
   }, [volume]);
+
+  // the browser voice follows the playhead: it starts with play, restarts on a seek, and is
+  // silenced on pause, when it is switched off, and when the player goes away
+  useEffect(() => {
+    if (!playing || !browserVoice || voiceCues.length === 0) return;
+    const ctx = ctxRef.current;
+    const from = ctx
+      ? ctx.currentTime - startedAtRef.current
+      : offsetRef.current;
+    return startBrowserVoice(voiceCues, from);
+  }, [playing, browserVoice, voiceCues, session]);
 
   /* ------------------------------- drawing ------------------------------- */
 
@@ -418,6 +444,25 @@ export function SoundtrackPlayer({
         </div>
       </div>
 
+      {score && browserVoiceSupported() && (
+        <div className="flex items-start gap-3 rounded-lg border p-3">
+          <Switch
+            checked={browserVoice}
+            onCheckedChange={setBrowserVoice}
+            aria-label="Browser voice"
+          />
+          <div>
+            <h4 className="text-sm font-bold">Browser voice (live only)</h4>
+            <p className="text-xs text-muted-foreground">
+              Your browser whispers broken, low, repeated fragments over the
+              music while it plays. The browser plays this itself, so it cannot
+              be echoed or recorded: it is not in the downloaded WAV. For voices
+              that are in the file, use the Murmuring voices layer.
+            </p>
+          </div>
+        </div>
+      )}
+
       {beatPlan && (
         <div className="space-y-3 rounded-lg border p-3">
           <div>
@@ -439,10 +484,10 @@ export function SoundtrackPlayer({
       {score && score.buildups.length > 0 && (
         <div className="space-y-3 rounded-lg border p-3">
           <div>
-            <h4 className="text-sm font-bold">Horror build-ups</h4>
+            <h4 className="text-sm font-bold">Horror build-up</h4>
             <p className="text-xs text-muted-foreground">
-              Each build-up counts down in halves to a vacuum and a hit. Click
-              to jump into one.
+              The one build-up counts down in halves to a long vacuum and a hit.
+              Click to jump into it.
             </p>
           </div>
           <HorrorMap
