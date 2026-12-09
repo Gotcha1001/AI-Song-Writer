@@ -13,9 +13,20 @@
 //   - the last beat or two is the VACUUM: the whole mix is sucked out into near silence,
 //     and everything comes back at once on the hit.
 //
+// There are three modes (horrorMode), all counted backwards from the hit:
+//   halving    the rule above, exactly as it always was;
+//   abyss      VAST: a long build-up of two or three WAVES. Each wave is a whole halving
+//              cycle that starts denser and with more layers than the one before, and ends in
+//              a one-beat GASP (the mix dips and the inhale starts again, higher), before the
+//              last wave runs into a long vacuum of 2 to 4 beats;
+//   maelstrom  OVERWHELMING: the stages are Fibonacci lengths (13, 8, 5, 3, 2, 1, 1 beats)
+//              and a new PRIME rhythm (2, 3, 5, 7, 11, 13 against the beat) enters at each
+//              one. Every lane is counted back from the hit, so they all land on it together.
+//
 // The hit itself sits on a beat, and arrivals are snapped to the beat grid in the score
 // when horror is on, so every layer (and the drum beat) lands together.
 import { clamp, type Rng } from "@/lib/soundtrackMath";
+import type { HorrorMode } from "@/lib/soundtrackTypes";
 
 export interface BuildupStage {
   index: number;
@@ -25,12 +36,19 @@ export interface BuildupStage {
   beats: number;
   /** Pulses per beat inside this stage: 1, 2, 4, 8, 16 (capped so hits never blur into a buzz). */
   subdiv: number;
+  /** Which wave this stage belongs to (always 0 except in the abyss mode). */
+  wave: number;
+  /** How many layers are playing: 0 is the heartbeat alone, higher adds more, in a fixed order. */
+  layer: number;
 }
 
 export interface Buildup {
   /** "arrival" leads to a real peak. "false" is a build-up that sucks the mix out and then
    *  gives you only a sting: the dread of something that does not come. */
   kind: "arrival" | "false";
+  mode: HorrorMode;
+  /** Times of the one-beat gasps between waves (abyss only). */
+  gasps: number[];
   /** First second of the build-up. */
   start: number;
   /** The beat it lands on. */
@@ -73,6 +91,30 @@ export function halvingStages(beats: number, vacuum: number): number[] {
   return out;
 }
 
+/** Fibonacci stage lengths, longest first, that fit in `body` beats (the rest goes to the first). */
+export function fibonacciStages(body: number): number[] {
+  const fib = [1, 1, 2, 3, 5, 8, 13, 21];
+  let k = 1;
+  while (
+    k < fib.length &&
+    fib.slice(0, k + 1).reduce((a, b) => a + b, 0) <= body
+  )
+    k++;
+  const out = fib.slice(0, k).reverse();
+  out[0] += body - out.reduce((a, b) => a + b, 0);
+  return out;
+}
+
+/** Split a body of beats into 2 or 3 waves, each longer than the next (60/40, or 50/30/20). */
+function waveLengths(body: number): number[] {
+  const w = body >= 40 ? 3 : body >= 20 ? 2 : 1;
+  if (w === 1) return [body];
+  const shares = w === 3 ? [0.5, 0.3] : [0.6];
+  const out = shares.map((s) => Math.max(4, Math.round(body * s)));
+  out.push(body - out.reduce((a, b) => a + b, 0));
+  return out;
+}
+
 function make(
   kind: Buildup["kind"],
   hit: number,
@@ -80,26 +122,60 @@ function make(
   strength: number,
   horror: number,
   beat: number,
+  mode: HorrorMode = "halving",
 ): Buildup {
-  const vacuumBeats = horror >= 0.5 && beats >= 16 ? 2 : 1;
+  const vacuumBeats =
+    mode === "abyss" && beats >= 20
+      ? horror >= 0.8
+        ? 4
+        : horror >= 0.5
+          ? 3
+          : 2
+      : horror >= 0.5 && beats >= 16
+        ? 2
+        : 1;
   const start = hit - beats * beat;
   const sub = maxSubdiv(beat);
+  const body = beats - vacuumBeats;
+  const stages: BuildupStage[] = [];
+  const gasps: number[] = [];
   let t = start;
-  const stages = halvingStages(beats, vacuumBeats).map(
-    (len, i): BuildupStage => {
-      const st = {
-        index: i,
-        t0: t,
-        t1: t + len * beat,
-        beats: len,
-        subdiv: Math.min(2 ** i, sub),
-      };
-      t = st.t1;
-      return st;
-    },
-  );
+  const add = (len: number, i: number, wave: number, layer: number) => {
+    const st: BuildupStage = {
+      index: stages.length,
+      t0: t,
+      t1: t + len * beat,
+      beats: len,
+      subdiv: Math.min(2 ** (i + wave), sub),
+      wave,
+      layer: Math.min(6, layer),
+    };
+    t = st.t1;
+    stages.push(st);
+  };
+  if (mode === "abyss") {
+    const waves = waveLengths(body);
+    waves.forEach((wl, w) => {
+      const last = w === waves.length - 1;
+      // every wave but the last ends in a one-beat gasp: the mix dips, the inhale resets
+      const gasp = last ? 0 : 1;
+      halvingStages(wl - gasp, 0).forEach((len, i) =>
+        add(len, i, w, i + 2 * w),
+      );
+      if (!last) {
+        t += gasp * beat;
+        gasps.push(t - gasp * beat);
+      }
+    });
+  } else if (mode === "maelstrom") {
+    fibonacciStages(body).forEach((len, i) => add(len, i, 0, i));
+  } else {
+    halvingStages(body, 0).forEach((len, i) => add(len, i, 0, i));
+  }
   return {
     kind,
+    mode,
+    gasps,
     start,
     hit,
     strength,
@@ -114,6 +190,7 @@ export function planBuildups(
   v: BuildupInput,
   horror: number,
   rng: Rng,
+  mode: HorrorMode = "halving",
 ): Buildup[] {
   const h = clamp(horror, 0, 1);
   if (h < 0.02) return [];
@@ -129,14 +206,19 @@ export function planBuildups(
     const rise = v.rises.find((r) => Math.abs(r.end - a.t) < beat * 0.51);
     const riseDur = rise ? rise.end - rise.start : 0;
     // "vast": at high horror the build-up reaches further back than the rise itself
-    const want = Math.max(riseDur, h * 0.14 * duration);
-    let n = clamp(Math.round(want / beat / 4) * 4, 8, 64);
+    const reach = mode === "abyss" ? 0.3 : mode === "maelstrom" ? 0.18 : 0.14;
+    const want = Math.max(riseDur, h * reach * duration);
+    let n = clamp(
+      Math.round(want / beat / 4) * 4,
+      mode === "abyss" ? 24 : 8,
+      mode === "abyss" ? 96 : 64,
+    );
     // leave two bars of air after the previous hit, and one bar after the start
     const room =
       Math.floor((a.t - Math.max(prevHit + 2 * bar, bar)) / beat / 4) * 4;
     n = Math.min(n, room);
     if (n < 8) continue;
-    out.push(make("arrival", a.t, n, a.strength, h, beat));
+    out.push(make("arrival", a.t, n, a.strength, h, beat, mode));
     prevHit = a.t;
   }
 
@@ -158,7 +240,7 @@ export function planBuildups(
       const hit = Math.round(at / beat) * beat;
       const beats = 12;
       if (hit - beats * beat < from + 2 * bar) continue;
-      out.push(make("false", hit, beats, 0.5, h, beat));
+      out.push(make("false", hit, beats, 0.5, h, beat, mode));
     }
     out.sort((a, b) => a.hit - b.hit);
   }

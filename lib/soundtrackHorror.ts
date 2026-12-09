@@ -18,6 +18,15 @@
 //   the hit   everything returns at once: a sub drop and a bloom of noise
 //
 // Every pulse sits on a subdivision of the beat, so it is chaos with a rule, not noise.
+//
+// Two more modes build on the same layers (see soundtrackBuildups.ts for the structure):
+//   abyss      one long inhale PER WAVE, a gasp between waves (the mix dips and comes back a
+//              little lower each time), a descending Shepard glissando (the pull of a gravity
+//              well that never lets go), a sub that is gated faster at every stage, a slow
+//              thump through each beat of a long vacuum and a longer bloom on the hit;
+//   maelstrom  a new prime rhythm (2, 3, 5, 7, 11, 13 against the beat) at every Fibonacci
+//              stage; all the lanes are counted from the stage start, so they all realign on
+//              the beat and on the hit.
 // The sound goes straight to the output with its own tone and clip, so the vacuum that it
 // causes in the rest of the mix does not touch it. Its reverb and echo go through the main
 // mix, so they are sucked out too, which is part of what makes the silence feel empty.
@@ -197,6 +206,81 @@ function bloom(
   nz.connect(lp).connect(g).connect(out);
 }
 
+/**
+ * A descending Shepard glissando: seven triangle waves an octave apart all gliding DOWN
+ * one octave under a bell-shaped window. It never gets anywhere, and it never lets go:
+ * the pull of a gravity well.
+ */
+function descent(
+  ctx: Ctx,
+  out: AudioNode,
+  o: { t: number; dur: number; f0: number; level: number },
+): void {
+  if (o.dur < 0.5) return;
+  const nodes: AudioScheduledSourceNode[] = [];
+  const N = 7;
+  const master = gainNode(ctx, 0);
+  sweepParam(
+    master.gain,
+    o.t,
+    o.dur,
+    (x) => o.level * Math.pow(x, 1.6) * sstep((1 - x) / 0.02),
+    96,
+  );
+  master.connect(out);
+  const lp = filterNode(ctx, "lowpass", 1800, 0.6);
+  lp.connect(master);
+  for (let k = 0; k < N; k++) {
+    const os = oscNode(ctx, "triangle", o.f0 * 2 ** (k + 1));
+    // octave k+1 glides down to octave k over the whole build-up, so the set repeats forever
+    sweepParam(os.frequency, o.t, o.dur, (x) => o.f0 * 2 ** (k + 1 - x), 64);
+    const win = gainNode(ctx, 0);
+    // bell window over the pitch position: loud in the middle octaves, silent at the ends
+    sweepParam(
+      win.gain,
+      o.t,
+      o.dur,
+      (x) => Math.pow(Math.sin((Math.PI * (k + 1 - x)) / (N + 1)), 2) * 0.6,
+      64,
+    );
+    os.connect(win).connect(lp);
+    os.start(o.t);
+    nodes.push(os);
+  }
+  stopAt(nodes, o.t + o.dur + 0.05);
+}
+
+/** A sub tone gated at the pulse of the stage: it chops faster at every step. */
+function gatedSub(
+  ctx: Ctx,
+  out: AudioNode,
+  o: {
+    t0: number;
+    t1: number;
+    hz: number;
+    level: number;
+    beat: number;
+    subdiv: number;
+  },
+): void {
+  const per = o.beat / o.subdiv;
+  const n = Math.floor((o.t1 - o.t0) / per);
+  if (n < 1) return;
+  const g = gainNode(ctx, 0);
+  const os = oscNode(ctx, "sine", o.hz);
+  os.connect(g).connect(out);
+  g.gain.setValueAtTime(0, o.t0);
+  for (let k = 0; k < n; k++) {
+    const tk = o.t0 + k * per;
+    const v = o.level * (0.45 + 0.55 * (k / n));
+    g.gain.setValueAtTime(0.0001, tk);
+    g.gain.linearRampToValueAtTime(v, tk + Math.min(0.008, per * 0.2));
+    g.gain.linearRampToValueAtTime(0.0001, tk + per * 0.85);
+  }
+  os.start(o.t0);
+  os.stop(o.t1 + 0.02);
+}
+
 /* ------------------------------------------------------------------------- */
 /*                                one build-up                               */
 /* ------------------------------------------------------------------------- */
@@ -212,8 +296,10 @@ interface Ctxs {
 
 /** The ladder of ratios that enters at each stage: 3, then 5, then 7 against the beat. */
 const RATIOS = [3, 5, 7];
-const LANE_PAN = [-0.6, 0.6, 0];
-const LANE_DEGREE = [2, 4, 6];
+/** The maelstrom: primes, one per stage, from the very first layer. */
+const PRIMES = [2, 3, 5, 7, 11, 13];
+const LANE_PAN = [-0.6, 0.6, 0, -0.3, 0.3, 0.8];
+const LANE_DEGREE = [2, 4, 6, 1, 3, 5];
 
 function playStage(
   c: Ctxs,
@@ -225,7 +311,8 @@ function playStage(
   const { ctx, s, score, out, rng } = c;
   const beat = score.beat;
   const h = s.horror;
-  const i = st.index;
+  // the layer, not the position: in the abyss every wave starts with more layers than the last
+  const i = st.layer;
   const note = (deg: number) => degreeToMidi(deg, score.tonicPc, score.scale);
 
   /* the pulse: a heartbeat to begin with, then clicks that rise in pitch by stage */
@@ -273,10 +360,14 @@ function playStage(
   }
 
   /* ladders of pings, 3 against 4, then 5, then 7: each climbs the scale beat by beat */
-  if (h >= 0.45 && i >= 2) {
-    const lanes = Math.min(RATIOS.length, i - 1);
+  const maelstrom = b.mode === "maelstrom";
+  if (h >= 0.45 && i >= (maelstrom ? 1 : 2)) {
+    const ratios = maelstrom ? PRIMES : RATIOS;
+    const lanes = Math.min(ratios.length, maelstrom ? i : i - 1);
     for (let lane = 0; lane < lanes; lane++) {
-      const r = RATIOS[lane];
+      const r = ratios[lane];
+      // never so fast that the pings blur into a buzz
+      if (beat / r < 0.045) continue;
       const n = Math.floor(st.beats * r);
       for (let k = 0; k < n; k++) {
         const t = st.t0 + (k * beat) / r;
@@ -332,11 +423,24 @@ function playBuildup(c: Ctxs, b: Buildup): void {
   const real = b.kind === "arrival" ? 1 : 0.75;
 
   /* THE SUCK: the rest of the mix is pulled down, slowly and then fast, and let go on the hit */
-  const mid = Math.max(0.05, 1 - 0.3 * b.depth);
+  const abyss = b.mode === "abyss";
+  const mid = Math.max(0.05, 1 - (abyss ? 0.45 : 0.3) * b.depth);
   // squared, so a high horror pulls the floor down far faster than the slider rises
   const low = Math.max(0.01, (1 - b.depth) * (1 - b.depth));
-  const tA = b.start + 0.5 * T;
+  const tA = b.start + (abyss ? 0.25 : 0.5) * T;
   m.suck.gain.setValueAtTime(1, tA);
+  // the gasps of the abyss: the mix is pulled lower before each, dips hard, and comes back
+  // almost to where it was, so every wave leaves it a little more hollow than the last
+  const gasps = b.gasps.filter((g) => g > tA + beat);
+  gasps.forEach((tg, k) => {
+    const floor = 1 - (1 - mid) * ((k + 1) / (gasps.length + 1));
+    m.suck.gain.exponentialRampToValueAtTime(Math.max(0.05, floor), tg);
+    m.suck.gain.exponentialRampToValueAtTime(
+      Math.max(0.03, floor * 0.4),
+      tg + 0.5 * beat,
+    );
+    m.suck.gain.exponentialRampToValueAtTime(Math.max(0.05, floor), tg + beat);
+  });
   m.suck.gain.exponentialRampToValueAtTime(mid, vac0);
   m.suck.gain.exponentialRampToValueAtTime(low, b.hit - 0.04);
   m.suck.gain.setValueAtTime(low, b.hit - 0.002);
@@ -347,23 +451,51 @@ function playBuildup(c: Ctxs, b: Buildup): void {
    * at their very loudest just as the vacuum begins, and then they are gone: the silence
    * has to be empty, or it is not a vacuum.
    */
-  inhale(
-    ctx,
-    out,
-    {
+  if (abyss) {
+    // one inhale and one climbing sub PER WAVE, each louder than the last, each cut off at
+    // the gasp (or at the vacuum for the last one) so the next has room to start again
+    const waveCount = b.stages[b.stages.length - 1].wave + 1;
+    for (let w = 0; w < waveCount; w++) {
+      const first = b.stages.find((x) => x.wave === w);
+      if (!first) continue;
+      const ws = first.t0;
+      const we = gasps.find((g) => g > ws) ?? vac0;
+      const dur = we - ws;
+      const lvl = (0.4 + 0.3 * (w / Math.max(1, waveCount - 1))) * real;
+      inhale(
+        ctx,
+        out,
+        { t: ws + 0.05 * dur, dur: dur * 0.95, level: lvl },
+        rng,
+      );
+      subSuck(ctx, out, { t: ws, dur, level: lvl * 0.9 });
+    }
+    // the gravity well: it starts early and pulls all the way to the vacuum
+    descent(ctx, out, {
       t: b.start + 0.12 * T,
       dur: vac0 - (b.start + 0.12 * T),
-      level: 0.55 * real,
-    },
-    rng,
-  );
-  subSuck(ctx, out, {
-    t: b.start + 0.1 * T,
-    dur: vac0 - (b.start + 0.1 * T),
-    level: 0.5 * real,
-  });
+      f0: 55 * Math.pow(2, ((score.tonicPc - 9 + 12) % 12) / 12),
+      level: 0.1 * real,
+    });
+  } else {
+    inhale(
+      ctx,
+      out,
+      {
+        t: b.start + 0.12 * T,
+        dur: vac0 - (b.start + 0.12 * T),
+        level: 0.55 * real,
+      },
+      rng,
+    );
+    subSuck(ctx, out, {
+      t: b.start + 0.1 * T,
+      dur: vac0 - (b.start + 0.1 * T),
+      level: 0.5 * real,
+    });
+  }
   // a Shepard glissando that never seems to arrive, for the long ones
-  if (s.horror >= 0.4 && T >= 10)
+  if (!abyss && s.horror >= 0.4 && T >= 10)
     shepard(
       ctx,
       out,
@@ -381,11 +513,25 @@ function playBuildup(c: Ctxs, b: Buildup): void {
   for (const st of b.stages) {
     const ramp = lerp(0.35, 1, (st.t0 - b.start) / T);
     playStage(c, b, st, ramp, real);
+    // the gated sub chops faster at every step (abyss and maelstrom)
+    if (b.mode !== "halving" && st.layer >= 1)
+      gatedSub(ctx, out, {
+        t0: st.t0,
+        t1: st.t1,
+        hz: midiToHz(24 + ((score.tonicPc + 12) % 12)) * 2,
+        level: 0.3 * ramp * real,
+        beat,
+        subdiv: st.subdiv,
+      });
   }
 
   /* the vacuum: one last slow thump, then only a thin ringing that grows in the silence */
   if (b.vacuumBeats >= 1) {
     heart(ctx, out, vac0, 0.5 * real);
+    // the long vacuum of the abyss keeps one slow, fading thump on every beat of it
+    if (abyss)
+      for (let k = 1; k < b.vacuumBeats; k++)
+        heart(ctx, out, vac0 + k * beat, 0.5 * real * (1 - k / b.vacuumBeats));
     const ring = oscNode(ctx, "sine", 4400);
     const rg = gainNode(ctx, 0);
     rg.gain.setValueAtTime(0, vac0);
@@ -399,7 +545,15 @@ function playBuildup(c: Ctxs, b: Buildup): void {
   /* the hit */
   if (b.kind === "arrival") {
     subDrop(ctx, out, b.hit, 0.9 * clamp(b.strength, 0.5, 1));
-    bloom(ctx, out, { t: b.hit, vel: 0.5 * b.strength, dur: 3.6 }, rng);
+    bloom(
+      ctx,
+      out,
+      { t: b.hit, vel: 0.5 * b.strength, dur: abyss ? 5.4 : 3.6 },
+      rng,
+    );
+    // the abyss lets go with a second, lower drop under the first
+    if (abyss)
+      subDrop(ctx, out, b.hit + 0.18, 0.55 * clamp(b.strength, 0.5, 1));
   } else {
     // a false alarm: only a sting, and then the dread of nothing following
     subDrop(ctx, out, b.hit, 0.4);

@@ -17,8 +17,14 @@
 //   - ARRIVALS  where the music rises to a peak, a snare roll builds, the beat holds its
 //               breath for an eighth note, then a huge hit lands on the peak.
 //
-// Everything stays on the sixteenth-note grid (rolls are the one exception: they speed
-// up between grid points), so a live player can still lock to it.
+// Everything stays on the sixteenth-note grid, so a live player can still lock to it. The
+// crescendo into a peak follows a rule of doubling that is counted back from the hit:
+// quarter notes, then eighths, then sixteenths (and, in a horror build-up, it follows the
+// stages of that build-up instead), getting louder and tuned higher all the way. It is a
+// proper industrial snare of the chosen kit, not a ping of metal.
+//
+// The backbeat is a SNARE at every tier. The old high clank on beat 3 (and on 2 and 4) is
+// gone: whatever a style put there, it is now played by the kit's snare.
 import {
   clamp,
   lerp,
@@ -29,6 +35,7 @@ import {
 } from "@/lib/soundtrackMath";
 import { barCount, barsPerChordOf } from "@/lib/soundtrackChords";
 import type { Score } from "@/lib/soundtrackScore";
+import type { BuildupStage } from "@/lib/soundtrackBuildups";
 import type {
   BeatStyle,
   BeatTier,
@@ -310,10 +317,10 @@ export function tierBars(
 }
 
 /**
- * From the driving tier on, the high clank on beat 3 becomes a proper industrial snare.
- * The same hit on the same step, but a heavy, rattling snare instead of the same ping bar
- * after bar: much less repetitive when the beat is at its biggest. The steady groove keeps
- * its original clank.
+ * The high clank on the backbeat (steps 4, 8 and 12: beats 2, 3 and 4) becomes a proper
+ * industrial snare, at EVERY tier: the same hit on the same step, but the kit's snare
+ * instead of the same high ping, bar after bar. A clank anywhere else (the downbeat, a
+ * pickup) stays a clank, so the metal is still there as colour and not as the backbeat.
  */
 function clankToSnare(p: Pattern): Pattern {
   const out: Pattern = {
@@ -324,21 +331,24 @@ function clankToSnare(p: Pattern): Pattern {
     tick: [...p.tick],
     hiss: [...p.hiss],
   };
-  if (out.clank[8] > 0) {
-    out.snare[8] = Math.max(out.snare[8], out.clank[8]);
-    out.clank[8] = 0;
+  for (const i of [4, 8, 12]) {
+    if (out.clank[i] > 0) {
+      out.snare[i] = Math.max(out.snare[i], out.clank[i]);
+      out.clank[i] = 0;
+    }
   }
   return out;
 }
 
 function tiersOf(d: StyleDef): Record<BeatTier, [Pattern, Pattern]> {
-  const quiet = thin(d.base);
-  const turned = merge(d.base, d.turn);
+  const quiet = clankToSnare(thin(d.base));
+  const base = clankToSnare(d.base);
+  const turned = clankToSnare(merge(d.base, d.turn));
   const driving = clankToSnare(merge(turned, d.drive));
   const climax = clankToSnare(merge(driving, d.peak));
   return {
     0: [quiet, quiet],
-    1: [d.base, turned],
+    1: [base, turned],
     2: [driving, driving],
     3: [climax, climax],
   };
@@ -361,6 +371,11 @@ export interface BeatHit {
   pan: number;
   hz?: number;
   ring?: number;
+  /**
+   * Snares only: 0..1, how far through a crescendo this hit is. The kit tunes the snare
+   * up and brightens it as it climbs. Left out for an ordinary groove snare.
+   */
+  tune?: number;
 }
 
 export interface BeatBar {
@@ -417,15 +432,60 @@ const TIER_HEAVY: Record<BeatTier, number> = { 0: 0, 1: 0, 2: 0.4, 3: 1 };
 /** Gentle gain per tier. */
 const TIER_GAIN: Record<BeatTier, number> = { 0: 0.8, 1: 1, 2: 1, 3: 1.1 };
 
+/** One snare of a crescendo: where it falls and how many pulses per beat its stage has. */
+interface RollStep {
+  pos: number;
+  sub: number;
+}
+
 /**
- * The steps of the snare build before a big hit: plain eighth notes on the grid, getting
- * louder, so the pulse never speeds up or slips. (No accelerating roll: that is what
- * made the old beat feel out of time.)
+ * The snares of a crescendo with no horror build-up: a rule of doubling counted back from
+ * the hit `g`. The last two beats are sixteenths, the two before them eighths, and
+ * everything earlier quarter notes. Every step is on the grid and on the beat, so the
+ * pulse speeds up by exact steps and never slips.
  */
-function buildSteps(from: number, to: number): number[] {
-  const out: number[] = [];
-  for (let pos = from; pos < to - 1e-6; pos += 2) out.push(pos);
+function rollSteps(from: number, to: number, g: number): RollStep[] {
+  const out: RollStep[] = [];
+  const eighths = Math.max(from, g - 16);
+  const sixteenths = Math.max(from, g - 8);
+  for (let pos = from; pos < eighths - 1e-6; pos += 4)
+    out.push({ pos, sub: 1 });
+  for (let pos = eighths; pos < sixteenths - 1e-6; pos += 2)
+    out.push({ pos, sub: 2 });
+  for (let pos = sixteenths; pos < to - 1e-6; pos += 1)
+    out.push({ pos, sub: 4 });
+  return out.filter((s) => s.pos >= 0);
+}
+
+/**
+ * The snares of a crescendo inside a horror build-up: they follow its stages, so the
+ * drums double their pulse exactly when everything else does (1, 2, 4, 8 per beat, never
+ * faster than eight so the snares do not blur). Gaps between waves stay silent.
+ */
+function stageSteps(stages: BuildupStage[], stepSec: number): RollStep[] {
+  const out: RollStep[] = [];
+  for (const st of stages) {
+    const sub = Math.min(st.subdiv, 8);
+    const first = Math.round(st.t0 / stepSec / 4) * 4;
+    const n = Math.floor(st.beats * sub);
+    for (let k = 0; k < n; k++) {
+      const pos = first + (k * 4) / sub;
+      if (pos >= 0) out.push({ pos, sub });
+    }
+  }
   return out;
+}
+
+/**
+ * How hard a roll snare is hit. The downbeat of each pulse is the strongest, the
+ * eighths and sixteenths between are softer in alternation (like two hands), so a roll
+ * has an accent pattern rather than a flat machine-gun of equal hits.
+ */
+function rollAccent(pos: number): number {
+  const p = Math.round(pos * 2) / 2;
+  if (p % 4 === 0) return 1;
+  if (p % 2 === 0) return 0.8;
+  return p % 1 === 0 ? 0.62 : 0.52;
 }
 
 /** Which steps of the last beat(s) of a bar a fill uses: eighths and one sixteenth pickup. */
@@ -524,31 +584,63 @@ export function planBeat(
           x.kind === "arrival" && Math.abs(x.hit - a.t) < score.beat * 0.51,
       );
       const gap = bu ? bu.vacuumBeats * 4 : 2;
-      const R = Math.max(a.strength >= 0.7 ? 16 : 8, gap + 4);
+      let R = Math.max(a.strength >= 0.7 ? 24 : 12, gap + 4);
+      // In a horror build-up the crescendo takes over at the first stage that is eight
+      // beats or shorter, and follows the stages of the build-up from there on.
+      let stages: BuildupStage[] = [];
+      if (bu) {
+        const takeover =
+          bu.stages.find((st) => st.beats <= 8 && st.layer >= 1) ??
+          bu.stages[bu.stages.length - 1];
+        stages = bu.stages.filter((st) => st.t0 >= takeover.t0 - 1e-6);
+        R = Math.max(R, g - Math.round(takeover.t0 / stepSec / 4) * 4);
+      }
+      R = Math.min(R, g);
       for (let i = g - R; i <= g; i++) mute[i] = 1;
       const bi = Math.min(nBars - 1, Math.floor(g / 16));
       bars[bi].impact = true;
       const barBefore = Math.floor((g - 1) / 16);
       if (barBefore >= 0 && barBefore !== bi) bars[barBefore].impact = true;
       const mood = moodOf(bi);
-      const build = buildSteps(g - R, g - gap);
-      build.forEach((pos, k) => {
-        const f = k / Math.max(1, build.length - 1);
+      const build = (
+        bu ? stageSteps(stages, stepSec) : rollSteps(g - R, g - gap, g)
+      ).filter((x) => x.pos < g - gap + 1e-6);
+      const firstPos = build.length ? build[0].pos : g - R;
+      const lastPos = build.length ? build[build.length - 1].pos : g;
+      build.forEach((st, k) => {
+        // f: 0 at the start of the crescendo, 1 at its last hit. It sets how loud the
+        // snare is, how far it is tuned up, and how heavy (distorted) it gets.
+        const f = (st.pos - firstPos) / Math.max(1, lastPos - firstPos);
         push({
-          pos,
+          pos: st.pos,
           voice: "snare",
-          vel: lerp(0.45, 1, f) * mood,
+          vel: lerp(0.4, 1, Math.pow(f, 0.85)) * mood * rollAccent(st.pos),
           heavy: climax * f,
           pan: 0.12 * (k % 2 ? 1 : -1),
+          tune: f,
         });
       });
       // the thump keeps counting the beats through the build, so a player never loses it
+      // (but not in the silent gasp between two waves of an abyss build-up)
+      const gasped = (pos: number) =>
+        (bu?.gasps ?? []).some((t) => {
+          const s = Math.round(t / stepSec);
+          return pos >= s - 1e-6 && pos < s + 4 - 1e-6;
+        });
       for (let pos = g - R; pos <= g - Math.max(4, gap); pos += 4)
-        push({ pos, voice: "kick", vel: 0.85 * mood, heavy: 0, pan: 0 });
+        if (!gasped(pos))
+          push({ pos, voice: "kick", vel: 0.85 * mood, heavy: 0, pan: 0 });
       // the landing
       const w = 0.7 + 0.3 * a.strength;
       push({ pos: g, voice: "kick", vel: 1.3 * w, heavy: climax, pan: 0 });
-      push({ pos: g, voice: "snare", vel: 0.9 * w, heavy: climax, pan: 0 });
+      push({
+        pos: g,
+        voice: "snare",
+        vel: 0.9 * w,
+        heavy: climax,
+        pan: 0,
+        tune: 1,
+      });
       push({
         pos: g,
         voice: "boom",
@@ -670,6 +762,25 @@ export function planBeat(
         });
       }
     }
+
+    // From the driving tier on, every fourth bar the backbeat snare gets a soft pickup (a
+    // ghost note on the sixteenth just before it), so the loop does not repeat bar for bar.
+    if (bar.tier >= 2 && b % 4 === 3)
+      for (const s of [4, 8, 12]) {
+        if (
+          pat.snare[s] > 0 &&
+          pat.snare[s - 1] === 0 &&
+          !mute[t0 + s - 1] &&
+          !(bar.fill && s - 1 >= 16 - bar.fillLen)
+        )
+          push({
+            pos: t0 + s - 1,
+            voice: "snare",
+            vel: 0.26 * gain,
+            heavy: 0,
+            pan: -0.08,
+          });
+      }
 
     // At the climax, every second bar the beat-3 snare gets a soft ghost note right after it
     // (still on the eighth-note grid), so the same bar does not repeat note for note.

@@ -5,6 +5,7 @@
 // shows what you will hear. In the player it also shows the playhead.
 "use client";
 
+import { Fragment } from "react";
 import type { Buildup } from "@/lib/soundtrackBuildups";
 import { cn } from "@/lib/utils";
 
@@ -42,9 +43,11 @@ export function HorrorMap({ buildups, duration, beat, pos, onSeek }: Props) {
         ? "The hit"
         : pos >= vac0
           ? "The vacuum: the mix is being sucked out"
-          : st
-            ? `Stage ${st.index + 1} of ${now.stages.length}: ${st.beats} beat${st.beats > 1 ? "s" : ""}, ${st.subdiv} pulse${st.subdiv > 1 ? "s" : ""} per beat`
-            : "";
+          : !st
+            ? "The gasp: the mix dips, then the next wave begins"
+            : st
+              ? `Stage ${st.index + 1} of ${now.stages.length}: ${st.beats} beat${st.beats > 1 ? "s" : ""}, ${st.subdiv} pulse${st.subdiv > 1 ? "s" : ""} per beat`
+              : "";
   }
 
   return (
@@ -76,21 +79,37 @@ export function HorrorMap({ buildups, duration, beat, pos, onSeek }: Props) {
               title={
                 b.kind === "false"
                   ? "A false alarm: it sucks the mix out, then only a sting"
-                  : `Build-up of ${b.beats} beats into a peak`
+                  : `${b.mode} build-up of ${b.beats} beats into a peak`
               }
             >
-              {b.stages.map((st) => (
-                <div
-                  key={st.index}
-                  className={cn(
-                    "h-full border-r border-black/40",
-                    STAGE_COLORS[Math.min(st.index, STAGE_COLORS.length - 1)],
-                  )}
-                  style={{
-                    width: `${((st.t1 - st.t0) / (b.hit - b.start)) * 100}%`,
-                  }}
-                />
-              ))}
+              {b.stages.map((st, si) => {
+                const prev = b.stages[si - 1];
+                // a gap between two stages is the one-beat gasp between waves (abyss)
+                const gap =
+                  prev && st.t0 - prev.t1 > 1e-6 ? st.t0 - prev.t1 : 0;
+                return (
+                  <Fragment key={st.index}>
+                    {gap > 0 && (
+                      <div
+                        className="h-full bg-black/80"
+                        title="A gasp: the mix dips, then the next wave begins"
+                        style={{ width: `${(gap / (b.hit - b.start)) * 100}%` }}
+                      />
+                    )}
+                    <div
+                      className={cn(
+                        "h-full border-r border-black/40",
+                        STAGE_COLORS[
+                          Math.min(st.layer, STAGE_COLORS.length - 1)
+                        ],
+                      )}
+                      style={{
+                        width: `${((st.t1 - st.t0) / (b.hit - b.start)) * 100}%`,
+                      }}
+                    />
+                  </Fragment>
+                );
+              })}
               <div className="h-full flex-1 bg-black/70 ring-1 ring-inset ring-white/20" />
             </div>
           );
@@ -124,7 +143,7 @@ export function HorrorMap({ buildups, duration, beat, pos, onSeek }: Props) {
               <span key={i} className={cn("h-full flex-1", STAGE_COLORS[i])} />
             ))}
           </span>
-          stages: each half as long, pulse twice as fast
+          layers: each step adds one, the pulse doubles
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-3 rounded-sm bg-black/70 ring-1 ring-white/30" />
