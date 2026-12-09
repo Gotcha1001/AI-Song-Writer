@@ -1400,6 +1400,193 @@ export function whisper(
   }
 }
 
+/* ------------------------------ murmuring voices ------------------------------ */
+
+export type MurmurMood = "whisper" | "murmur" | "crushed" | "low";
+type Onset = "s" | "t" | "h" | "none";
+const ONSETS: readonly Onset[] = ["s", "t", "h", "none"];
+
+export interface MurmurSyllable {
+  vowel: string;
+  /** What starts the syllable: a hiss (s), a click (t), a long breath (h) or nothing. */
+  onset: Onset;
+  dur: number;
+  /** Pitch of the voiced part, in semitones from the base. */
+  semi: number;
+  /** Seconds of silence after it. */
+  gap: number;
+}
+
+export interface MurmurPhrase {
+  syllables: MurmurSyllable[];
+  /** Whole length in seconds. */
+  dur: number;
+}
+
+/** Two to six syllables of nonsense speech: it has the rhythm of talking and no words. */
+export function makeMurmurPhrase(rng: Rng): MurmurPhrase {
+  const n = rng.int(2, 6);
+  const syllables: MurmurSyllable[] = [];
+  let dur = 0;
+  let semi = 0;
+  for (let i = 0; i < n; i++) {
+    semi = clamp(semi + rng.range(-2.5, 2.5), -6, 5);
+    const sy: MurmurSyllable = {
+      vowel: rng.pick(VOWEL_NAMES),
+      onset: rng.weighted(ONSETS, [2, 2, 2, 3]),
+      dur: rng.range(0.16, 0.38),
+      semi,
+      gap: rng.chance(0.2) ? rng.range(0.15, 0.4) : rng.range(0.02, 0.1),
+    };
+    syllables.push(sy);
+    dur += sy.dur + sy.gap;
+  }
+  return { syllables, dur };
+}
+
+/**
+ * Half-heard talking. A phrase of syllables is made of noise (and, for the voiced moods, a
+ * buzzing voice) pushed through vowel formants, so it has the shape of speech and no words in
+ * it. The moods make it unclear on purpose:
+ *   whisper   breath only, no pitch at all
+ *   murmur    a low, breathy voice under the breath
+ *   crushed   the same, bit-crushed and clipped: broken, like a bad radio
+ *   low       slowed-down formants and a very low voice: something large, speaking
+ * Some phrases swell in backwards (slow rise, sudden cut), so they feel played in reverse.
+ * The same `phrase` can be played again and again for the repeating, haunting effect.
+ */
+export function murmur(
+  ctx: Ctx,
+  out: AudioNode,
+  o: {
+    t: number;
+    phrase: MurmurPhrase;
+    mood: MurmurMood;
+    /** Pitch of the voiced part, in Hz. */
+    hz: number;
+    level: number;
+    pan0: number;
+    pan1: number;
+    /** 0..1, how much of the top end is rolled off (the later echoes are darker). */
+    dark?: number;
+    reverse?: boolean;
+  },
+  rng: Rng,
+): void {
+  const { phrase, mood } = o;
+  const T = phrase.dur + 0.15;
+  const voiced = mood !== "whisper";
+  const shift = mood === "low" ? 0.78 : 1;
+  const src = gainNode(ctx, 1);
+  const nz = noiseSource(ctx, "white", o.t, T + 0.1, rng);
+  nz.connect(gainNode(ctx, voiced ? 0.55 : 0.9)).connect(src);
+  const nodes: AudioScheduledSourceNode[] = [];
+  let saw: OscillatorNode | null = null;
+  if (voiced) {
+    saw = oscNode(ctx, "sawtooth", o.hz);
+    const vib = oscNode(ctx, "sine", rng.range(3.5, 6));
+    vib.connect(gainNode(ctx, 22)).connect(saw.detune);
+    saw.connect(gainNode(ctx, 0.3)).connect(src);
+    nodes.push(saw, vib);
+  }
+
+  const first = VOWELS[phrase.syllables[0]?.vowel] ?? VOWELS.a;
+  const amp = gainNode(ctx, 0);
+  const chainIn = filterNode(ctx, "highpass", mood === "low" ? 110 : 240, 0.7);
+  const sum = gainNode(ctx, 1);
+  sum.connect(amp).connect(chainIn);
+  const formants = [1, 0.6, 0.3].map((w, i) => {
+    const bp = filterNode(ctx, "bandpass", first[i] * shift, 9);
+    src
+      .connect(bp)
+      .connect(gainNode(ctx, 5 * w))
+      .connect(sum);
+    return bp;
+  });
+
+  // every syllable: glide the formants to its vowel, bend the pitch, shape the loudness
+  amp.gain.setValueAtTime(0, o.t);
+  let t = o.t;
+  for (const sy of phrase.syllables) {
+    const f = VOWELS[sy.vowel] ?? VOWELS.a;
+    formants.forEach((bp, i) =>
+      bp.frequency.setTargetAtTime(f[i] * shift, t, 0.03),
+    );
+    if (saw) saw.frequency.setTargetAtTime(o.hz * 2 ** (sy.semi / 12), t, 0.05);
+    const peak = 0.65 + 0.35 * rng.next();
+    const rise = sy.onset === "h" ? 0.55 : 0.22;
+    if (o.reverse) {
+      amp.gain.setValueAtTime(0.0001, t);
+      amp.gain.exponentialRampToValueAtTime(peak, t + sy.dur * 0.88);
+      amp.gain.linearRampToValueAtTime(0, t + sy.dur);
+    } else {
+      amp.gain.setValueAtTime(0, t);
+      amp.gain.linearRampToValueAtTime(peak, t + sy.dur * rise);
+      amp.gain.linearRampToValueAtTime(peak * 0.55, t + sy.dur * 0.72);
+      amp.gain.linearRampToValueAtTime(0, t + sy.dur);
+    }
+    // consonants: a hiss, or a dry click
+    if (sy.onset === "s" || sy.onset === "t") {
+      const hiss = sy.onset === "s";
+      const bn = noiseSource(ctx, "white", t, 0.14, rng);
+      const bf = filterNode(
+        ctx,
+        hiss ? "bandpass" : "highpass",
+        hiss ? 5200 : 1900,
+        hiss ? 1.2 : 0.7,
+      );
+      const bg = gainNode(ctx, 0);
+      percussiveEnv(bg.gain, t, hiss ? 0.5 : 0.7, hiss ? 0.1 : 0.03, 0.004);
+      bn.connect(bf).connect(bg).connect(chainIn);
+    }
+    t += sy.dur + sy.gap;
+  }
+  amp.gain.setValueAtTime(0, t + 0.01);
+
+  // never clear: low-passed, and for some moods crushed and clipped as well
+  const lp = filterNode(
+    ctx,
+    "lowpass",
+    lerp(
+      mood === "whisper"
+        ? 5600
+        : mood === "murmur"
+          ? 4200
+          : mood === "low"
+            ? 1800
+            : 3200,
+      900,
+      clamp(o.dark ?? 0, 0, 1),
+    ),
+    0.6,
+  );
+  if (mood === "crushed") {
+    chainIn
+      .connect(gainNode(ctx, 3))
+      .connect(shaperNode(ctx, crushCurve(3.5), "none"))
+      .connect(shaperNode(ctx, tanhCurve(2.5)))
+      .connect(gainNode(ctx, 0.35))
+      .connect(lp);
+  } else if (mood === "low") {
+    chainIn
+      .connect(gainNode(ctx, 2))
+      .connect(shaperNode(ctx, tanhCurve(2)))
+      .connect(gainNode(ctx, 0.5))
+      .connect(lp);
+  } else {
+    chainIn.connect(lp);
+  }
+  const pan = panNode(ctx, o.pan0);
+  pan.pan.setValueAtTime(o.pan0, o.t);
+  pan.pan.linearRampToValueAtTime(o.pan1, o.t + T);
+  lp.connect(gainNode(ctx, o.level)).connect(pan).connect(out);
+
+  for (const n of nodes) {
+    n.start(o.t);
+    n.stop(o.t + T + 0.1);
+  }
+}
+
 /* ------------------------ pulsing subs, ether and texture ------------------------ */
 
 /** A random walk that stays between lo and hi: for things that should breathe, not jump. */

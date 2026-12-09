@@ -39,6 +39,9 @@ import {
 } from "@/lib/soundtrackTypes";
 import {
   bell,
+  makeMurmurPhrase,
+  murmur,
+  type MurmurMood,
   cello,
   braam,
   boom,
@@ -133,6 +136,7 @@ const CAL_DB: Record<LayerId, number> = {
   machinery: -26,
   movers: -22,
   whispers: -25,
+  voices: -23,
   air: -16,
 };
 const cal = (id: LayerId) => Math.pow(10, CAL_DB[id] / 20);
@@ -1441,6 +1445,76 @@ const buildWhispers: LayerBuilder = (e) => {
   }
 };
 
+/* ---- voices: half-heard talking, layered, repeated and drowned in echo ---- */
+const buildVoices: LayerBuilder = (e) => {
+  const { ctx, score } = e;
+  const rng = e.rng("voices");
+  // always wet: a long echo and a big reverb, and only a little of the voice dry
+  const bus = e.bus("voices", { rev: 1, dly: 0.9, dry: 0.5 });
+  const moods: MurmurMood[] = ["whisper", "murmur", "crushed", "low"];
+  const flip = (p: number) => (rng.chance(0.5) ? p : -p);
+  let t = rng.range(5, 12);
+  while (t < score.duration - 5) {
+    // leave every build-up alone: its vacuum has to be empty
+    const bu = score.buildups.find(
+      (b) => t > b.start - 2 * score.beat && t < b.hit + 3,
+    );
+    if (bu) {
+      t = bu.hit + 3 + rng.range(2, 6);
+      continue;
+    }
+    const I = score.intensity(t);
+    const phrase = makeMurmurPhrase(rng);
+    const mood = rng.weighted(moods, [3, 3, 2, 1.5]);
+    const repeats = rng.weighted([1, 2, 3, 4], [2, 4, 3, 2]);
+    const hz = mood === "low" ? rng.range(70, 100) : rng.range(105, 170);
+    const level = 0.5 * (0.5 + 0.7 * I);
+    const gap = rng.range(0.6, 2.2) + phrase.dur * 0.2;
+    const pan = flip(rng.range(0.2, 0.9));
+    const reverse = rng.chance(0.25);
+    let at = t;
+    for (let r = 0; r < repeats; r++) {
+      // each repeat is softer, darker and a little more broken than the one before
+      murmur(
+        ctx,
+        bus,
+        {
+          t: at,
+          phrase,
+          mood,
+          hz: hz * (1 - 0.012 * r),
+          level: level * Math.pow(0.7, r),
+          pan0: pan,
+          pan1: -pan * rng.range(0.2, 1),
+          dark: r / 4,
+          reverse,
+        },
+        rng,
+      );
+      // a second voice on top of the first: same words, another breath, other ear
+      if (r === 0 && rng.chance(0.4))
+        murmur(
+          ctx,
+          bus,
+          {
+            t: at + rng.range(0.08, 0.3),
+            phrase,
+            mood: "whisper",
+            hz,
+            level: level * 0.6,
+            pan0: -pan,
+            pan1: pan,
+            dark: 0.2,
+            reverse: false,
+          },
+          rng,
+        );
+      at += phrase.dur + gap * (1 + 0.25 * r);
+    }
+    t = at + rng.range(7, 22) * lerp(1.3, 0.7, I);
+  }
+};
+
 /* ---- air: wind, rumble, hiss, crackle ---- */
 const buildAir: LayerBuilder = (e) => {
   const { ctx, score, s } = e;
@@ -1527,6 +1601,7 @@ const BUILDERS: Record<LayerId, LayerBuilder> = {
   machinery: buildMachinery,
   movers: buildMovers,
   whispers: buildWhispers,
+  voices: buildVoices,
   air: buildAir,
 };
 
