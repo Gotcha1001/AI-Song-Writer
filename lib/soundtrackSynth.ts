@@ -1587,6 +1587,82 @@ export function murmur(
   }
 }
 
+/**
+ * A real recorded-in-code word (whispered by eSpeak, see soundtrackSpeech.ts) played the same
+ * unclear way as the murmurs: slowed or sped, warbling in pitch, low-passed, and for some moods
+ * crushed and clipped. Returns how long it lasts, so the caller can space its repeats.
+ */
+export function speechVoice(
+  ctx: Ctx,
+  out: AudioNode,
+  o: {
+    t: number;
+    buffer: AudioBuffer;
+    mood: MurmurMood;
+    /** Playback speed: below 1 is slower and lower. */
+    rate: number;
+    level: number;
+    pan0: number;
+    pan1: number;
+    dark?: number;
+  },
+  rng: Rng,
+): number {
+  const rate =
+    o.rate * (o.mood === "low" ? 0.74 : o.mood === "murmur" ? 0.92 : 1);
+  const dur = o.buffer.duration / rate;
+  const src = ctx.createBufferSource();
+  src.buffer = o.buffer;
+  src.playbackRate.value = rate;
+  // a slow, small wobble in the pitch: tape that is not quite steady
+  const wob = oscNode(ctx, "sine", rng.range(0.4, 1.6));
+  wob.connect(gainNode(ctx, 0.025 * rate)).connect(src.playbackRate);
+  const hp = filterNode(ctx, "highpass", o.mood === "low" ? 90 : 180, 0.7);
+  const lp = filterNode(
+    ctx,
+    "lowpass",
+    lerp(
+      o.mood === "whisper"
+        ? 6000
+        : o.mood === "murmur"
+          ? 4500
+          : o.mood === "low"
+            ? 2200
+            : 3400,
+      900,
+      clamp(o.dark ?? 0, 0, 1),
+    ),
+    0.6,
+  );
+  if (o.mood === "crushed") {
+    src
+      .connect(hp)
+      .connect(gainNode(ctx, 3))
+      .connect(shaperNode(ctx, crushCurve(4), "none"))
+      .connect(shaperNode(ctx, tanhCurve(2.5)))
+      .connect(gainNode(ctx, 0.35))
+      .connect(lp);
+  } else if (o.mood === "low") {
+    src
+      .connect(hp)
+      .connect(gainNode(ctx, 2))
+      .connect(shaperNode(ctx, tanhCurve(2)))
+      .connect(gainNode(ctx, 0.5))
+      .connect(lp);
+  } else {
+    src.connect(hp).connect(lp);
+  }
+  const pan = panNode(ctx, o.pan0);
+  pan.pan.setValueAtTime(o.pan0, o.t);
+  pan.pan.linearRampToValueAtTime(o.pan1, o.t + dur);
+  lp.connect(gainNode(ctx, o.level)).connect(pan).connect(out);
+  src.start(o.t);
+  src.stop(o.t + dur + 0.05);
+  wob.start(o.t);
+  wob.stop(o.t + dur + 0.05);
+  return dur;
+}
+
 /* ------------------------ pulsing subs, ether and texture ------------------------ */
 
 /** A random walk that stays between lo and hi: for things that should breathe, not jump. */

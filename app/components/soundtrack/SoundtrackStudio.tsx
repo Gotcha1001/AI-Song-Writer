@@ -16,6 +16,8 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { DEFAULT_VOICE_WORDS, MAX_VOICE_WORDS } from "@/lib/soundtrackSpeech";
 import {
   Select,
   SelectContent,
@@ -273,6 +275,8 @@ export function SoundtrackStudio() {
           beatDirt: settings.beatDirt,
           horror: settings.horror,
           horrorMode: settings.horrorMode,
+          voiceWords: settings.voiceWords,
+          voiceWordMix: settings.voiceWordMix,
           showChords: settings.showChords,
         }),
       ),
@@ -543,7 +547,18 @@ export function SoundtrackStudio() {
           label="Horror"
           hint="Start from any style, then turn this up. The piece gains a sparse horror soundscape (groans, breaths, a far heartbeat, creaks) and ONE structured build-up: a count of beats that halves while the pulse doubles, with one new layer entering at every step (heartbeat, a long sucking inhale, dissonant clusters, then 3, 5 and 7 against the beat). It ends in a long vacuum that sucks the whole mix into near silence, then slams it back on the hit, on the first beat of a bar. Higher = longer, denser, deeper."
           value={Math.round(settings.horror * 100)}
-          onChange={(v) => update({ horror: v / 100 })}
+          onChange={(v) =>
+            // horror brings the whispering voices with it: turned up from a style that has
+            // none, the layer comes on too (it can still be turned down or off afterwards)
+            update(
+              v > 0 && settings.layers.voices < 0.01
+                ? {
+                    horror: v / 100,
+                    layers: { ...settings.layers, voices: 0.7 },
+                  }
+                : { horror: v / 100 },
+            )
+          }
           display={
             settings.horror < 0.01
               ? "off"
@@ -635,6 +650,40 @@ export function SoundtrackStudio() {
             />
           ))}
         </div>
+        {settings.layers.voices >= 0.01 && (
+          <div className="mt-3 space-y-3 rounded-lg border p-4">
+            <SliderRow
+              label="Real words in the voices"
+              hint="How much of the Murmuring voices layer is whispered words rather than nonsense syllables. The words are made in your browser and are part of the downloaded file, with the same echo, repeats and breakup as the rest."
+              value={Math.round(settings.voiceWordMix * 100)}
+              onChange={(v) => update({ voiceWordMix: v / 100 })}
+              display={
+                settings.voiceWordMix < 0.01
+                  ? "no words"
+                  : `${Math.round(settings.voiceWordMix * 100)}%`
+              }
+            />
+            <div className="space-y-1">
+              <Label htmlFor="sc-voice-words" className="text-sm font-bold">
+                What they whisper
+              </Label>
+              <Textarea
+                id="sc-voice-words"
+                rows={4}
+                maxLength={1500}
+                value={settings.voiceWords}
+                onChange={(e) => update({ voiceWords: e.target.value })}
+                placeholder={DEFAULT_VOICE_WORDS.join(", ")}
+              />
+              <p className="text-xs text-muted-foreground">
+                Words or short phrases, separated by commas or new lines (up to{" "}
+                {MAX_VOICE_WORDS}). Leave it empty for the built-in list.
+                English only. The first render with voices takes a few seconds
+                longer while the words are made.
+              </p>
+            </div>
+          </div>
+        )}
       </Field>
 
       <Field

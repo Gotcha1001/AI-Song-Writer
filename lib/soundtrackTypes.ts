@@ -499,6 +499,13 @@ export interface SoundtrackSettings {
   horror: number;
   /** How the horror build-ups are built (only matters when `horror` is above 0). */
   horrorMode: HorrorMode;
+  /**
+   * The words the Murmuring voices layer whispers, separated by new lines or commas. Empty
+   * means the built-in list. They are made by eSpeak and ARE part of the rendered file.
+   */
+  voiceWords: string;
+  /** How much of the voices layer is real words rather than nonsense syllables, 0..1. */
+  voiceWordMix: number;
   /** Show the chord of every bar, and follow the playhead, in the player. */
   showChords: boolean;
 }
@@ -567,6 +574,8 @@ export type KeptSettings = Pick<
   | "beatDirt"
   | "horror"
   | "horrorMode"
+  | "voiceWords"
+  | "voiceWordMix"
   | "showChords"
 >;
 
@@ -692,7 +701,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         machinery: 0.85,
         movers: 0.9,
         whispers: 0.45,
-        voices: 0.4,
+        voices: 0.7,
         air: 0.65,
         subs: 0.8,
         choir: 0.3,
@@ -872,7 +881,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         scrapes: 0.15,
         movers: 0.3,
         whispers: 0.5,
-        voices: 0.45,
+        voices: 0.7,
         air: 0.45,
         subs: 0.2,
         choir: 0.2,
@@ -1051,7 +1060,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         machinery: 0.5,
         movers: 0.45,
         whispers: 0.6,
-        voices: 0.55,
+        voices: 0.8,
         air: 0.55,
         subs: 0.9,
         choir: 0.3,
@@ -1134,7 +1143,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
         machinery: 0.65,
         movers: 0.6,
         whispers: 0.55,
-        voices: 0.5,
+        voices: 0.75,
         air: 0.5,
         subs: 0.85,
         choir: 0.25,
@@ -1171,6 +1180,8 @@ export function settingsFromPreset(
     beatClimax: keep?.beatClimax ?? 0.7,
     beatBreath: keep?.beatBreath ?? 0.4,
     beatDirt: keep?.beatDirt ?? 0,
+    voiceWords: keep?.voiceWords ?? "",
+    voiceWordMix: keep?.voiceWordMix ?? 0.6,
     showChords: keep?.showChords ?? false,
     ...p.settings,
     progression: p.settings.progression ?? "auto",
@@ -1240,6 +1251,9 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     beatDirt: num(raw.beatDirt, 0, 1, d.beatDirt),
     horror: num(raw.horror, 0, 1, 0),
     horrorMode: oneOf(raw.horrorMode, HORROR_MODES, d.horrorMode),
+    voiceWords:
+      typeof raw.voiceWords === "string" ? raw.voiceWords.slice(0, 1500) : "",
+    voiceWordMix: num(raw.voiceWordMix, 0, 1, 0.6),
     showChords: raw.showChords === true,
   };
 }

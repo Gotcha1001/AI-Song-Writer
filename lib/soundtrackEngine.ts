@@ -26,6 +26,11 @@ import {
 import { buildBeat } from "@/lib/soundtrackBeat";
 import { buildHorror } from "@/lib/soundtrackHorror";
 import {
+  loadSpeechClips,
+  parseVoiceWords,
+  type SpeechClip,
+} from "@/lib/soundtrackSpeech";
+import {
   buildScore,
   degreeToMidi,
   type Score,
@@ -41,6 +46,7 @@ import {
   bell,
   makeMurmurPhrase,
   murmur,
+  speechVoice,
   type MurmurMood,
   cello,
   braam,
@@ -136,7 +142,7 @@ const CAL_DB: Record<LayerId, number> = {
   machinery: -26,
   movers: -22,
   whispers: -25,
-  voices: -23,
+  voices: -15,
   air: -16,
 };
 const cal = (id: LayerId) => Math.pow(10, CAL_DB[id] / 20);
@@ -299,6 +305,8 @@ interface Env {
   chordAt(t: number): ScoreChord;
   /** 1.2 (bright) .. 0.55 (dark): scales the filter cutoffs of the tonal layers. */
   bright: number;
+  /** The whispered words (made before the graph is built); empty when there are none. */
+  words: Array<{ forward: AudioBuffer; backward: AudioBuffer }>;
 }
 
 type LayerBuilder = (e: Env) => void;
@@ -1453,7 +1461,7 @@ const buildVoices: LayerBuilder = (e) => {
   const bus = e.bus("voices", { rev: 1, dly: 0.9, dry: 0.5 });
   const moods: MurmurMood[] = ["whisper", "murmur", "crushed", "low"];
   const flip = (p: number) => (rng.chance(0.5) ? p : -p);
-  let t = rng.range(5, 12);
+  let t = rng.range(3, 7);
   while (t < score.duration - 5) {
     // leave every build-up alone: its vacuum has to be empty
     const bu = score.buildups.find(
@@ -1464,11 +1472,61 @@ const buildVoices: LayerBuilder = (e) => {
       continue;
     }
     const I = score.intensity(t);
+    // sometimes the voice says something: a real word, whispered, played the same unclear way
+    if (e.words.length > 0 && rng.chance(e.s.voiceWordMix)) {
+      const word = rng.pick(e.words);
+      const mood = rng.weighted(moods, [3, 3, 2, 1.5]);
+      const repeats = rng.weighted([2, 3, 4, 5], [3, 4, 3, 1]);
+      const level = 1.0 * (0.55 + 0.6 * I);
+      const rate = rng.range(0.8, 1);
+      const pan = flip(rng.range(0.2, 0.9));
+      const gap = rng.range(0.8, 2.6);
+      const reverse = rng.chance(0.2);
+      let at = t;
+      for (let r = 0; r < repeats; r++) {
+        // every repeat: quieter, darker, a little slower, as if it were going away
+        const dur = speechVoice(
+          ctx,
+          bus,
+          {
+            t: at,
+            buffer: reverse && r % 2 === 0 ? word.backward : word.forward,
+            mood,
+            rate: rate * (1 - 0.03 * r),
+            level: level * Math.pow(0.72, r),
+            pan0: pan,
+            pan1: -pan * rng.range(0.2, 1),
+            dark: r / 5,
+          },
+          rng,
+        );
+        // the same word again, a breath later in the other ear
+        if (r === 0 && rng.chance(0.45))
+          speechVoice(
+            ctx,
+            bus,
+            {
+              t: at + rng.range(0.1, 0.35),
+              buffer: word.forward,
+              mood: "whisper",
+              rate: rate * 0.97,
+              level: level * 0.55,
+              pan0: -pan,
+              pan1: pan,
+              dark: 0.25,
+            },
+            rng,
+          );
+        at += dur + gap * (1 + 0.3 * r);
+      }
+      t = at + rng.range(3, 9) * lerp(1.3, 0.7, I);
+      continue;
+    }
     const phrase = makeMurmurPhrase(rng);
     const mood = rng.weighted(moods, [3, 3, 2, 1.5]);
     const repeats = rng.weighted([1, 2, 3, 4], [2, 4, 3, 2]);
     const hz = mood === "low" ? rng.range(70, 100) : rng.range(105, 170);
-    const level = 0.5 * (0.5 + 0.7 * I);
+    const level = 0.95 * (0.55 + 0.6 * I);
     const gap = rng.range(0.6, 2.2) + phrase.dur * 0.2;
     const pan = flip(rng.range(0.2, 0.9));
     const reverse = rng.chance(0.25);
@@ -1511,7 +1569,7 @@ const buildVoices: LayerBuilder = (e) => {
         );
       at += phrase.dur + gap * (1 + 0.25 * r);
     }
-    t = at + rng.range(7, 22) * lerp(1.3, 0.7, I);
+    t = at + rng.range(4, 12) * lerp(1.3, 0.7, I);
   }
 };
 
@@ -1611,8 +1669,21 @@ export function buildGraph(
   s: SoundtrackSettings,
   score: Score,
   solo?: LayerId,
+  clips: SpeechClip[] = [],
 ): void {
   const m = buildMaster(ctx, s, score);
+  // the whispered words become audio buffers on this context, and each one also gets a
+  // reversed twin for the phrases that swell in backwards
+  const words = clips.map((c) => {
+    const forward = ctx.createBuffer(1, c.samples.length, c.sampleRate);
+    forward.copyToChannel(c.samples as Float32Array<ArrayBuffer>, 0);
+    const backward = ctx.createBuffer(1, c.samples.length, c.sampleRate);
+    backward.copyToChannel(
+      Float32Array.from(c.samples).reverse() as Float32Array<ArrayBuffer>,
+      0,
+    );
+    return { forward, backward };
+  });
   const env: Env = {
     ctx,
     s,
@@ -1637,6 +1708,7 @@ export function buildGraph(
         clamp(Math.floor(t / score.chords[0].dur), 0, score.chords.length - 1)
       ],
     bright: lerp(1.2, 0.55, s.darkness),
+    words,
   };
   for (const id of Object.keys(BUILDERS) as LayerId[]) {
     if (solo ? id !== solo : s.layers[id] < 0.01) continue;
@@ -1689,9 +1761,29 @@ export async function renderSoundtrack(
   const length = Math.ceil((score.duration + TAIL_SECONDS) * sr);
   const ctx = new OfflineAudioContext(2, length, sr);
 
+  // the words of the voices layer are whispered by eSpeak first (only when they are wanted)
+  let clips: SpeechClip[] = [];
+  if (
+    settings.layers.voices >= 0.01 &&
+    settings.voiceWordMix >= 0.01 &&
+    (!solo || solo === "voices")
+  ) {
+    try {
+      onProgress?.(0.03, "Finding the words");
+      clips = await loadSpeechClips(
+        parseVoiceWords(settings.voiceWords),
+        (done, n) =>
+          onProgress?.(0.03 + 0.03 * (done / n), "Finding the words"),
+      );
+    } catch (err) {
+      // no words: the layer falls back to its murmurs, and the render goes on
+      console.warn("Could not make the whispered words:", err);
+    }
+  }
+
   await nextFrame(); // let the UI paint before the heavy synchronous part
   onProgress?.(0.06, "Building the sound");
-  buildGraph(ctx, settings, score, solo);
+  buildGraph(ctx, settings, score, solo, clips);
 
   await nextFrame();
   onProgress?.(0.12, "Rendering");
