@@ -138,7 +138,9 @@ function make(
         ? horror >= 0.5
           ? 4
           : 3
-        : 2;
+        : beats >= 10
+          ? 3
+          : 2;
   const start = hit - beats * beat;
   const sub = maxSubdiv(beat);
   const body = beats - vacuumBeats;

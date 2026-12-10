@@ -34,3 +34,8 @@ declare module "smplr" {
   export function getSoundfontNames(): string[];
   export function getSoundfontKits(): string[];
 }
+
+// eSpeak compiled to JavaScript (no typings of its own); see lib/soundtrackSpeech.ts
+declare module "mespeak";
+declare module "mespeak/src/mespeak_config.json";
+declare module "mespeak/voices/en/en-us.json";
