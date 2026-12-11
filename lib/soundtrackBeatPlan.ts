@@ -541,6 +541,25 @@ export function planBeat(
   for (let b = 1; b < nBars - 1; b++)
     if (tiers[b - 1] === tiers[b + 1] && tiers[b] !== tiers[b - 1])
       tiers[b] = tiers[b - 1];
+  // Horror: one build-up and one gap. Up to the peak the beat only ever climbs, so no bar
+  // falls back to a thin, sparse beat in the middle of the build-up (that dip read as a second
+  // gap). The only silence left before the peak is the vacuum itself. After the peak the beat
+  // is free to fall away again.
+  if (score.horrorOn && opts?.forceTier === undefined) {
+    let peakBar = 0;
+    if (score.arrivals.length > 0) {
+      const top = score.arrivals.reduce((m, a) =>
+        a.strength > m.strength ? a : m,
+      );
+      peakBar = Math.min(nBars - 1, Math.floor(top.t / score.bar + 1e-6));
+    } else {
+      inten.forEach((I, b) => {
+        if (I > inten[peakBar] + 1e-9) peakBar = b;
+      });
+    }
+    for (let b = 1; b <= peakBar; b++)
+      if (tiers[b] < tiers[b - 1]) tiers[b] = tiers[b - 1];
+  }
 
   const sectionAt = (t: number) =>
     [...score.sections].reverse().find((x) => t >= x.start - 1e-6)?.name ?? "";

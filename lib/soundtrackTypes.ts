@@ -395,7 +395,7 @@ export const HORROR_MODES: ReadonlyArray<{
     id: "abyss",
     label: "Abyss",
     blurb:
-      "Vast and sucking: long build-ups made of several waves, each one denser and falling lower, with a gasp between them and a long final vacuum",
+      "Vast and sucking: one long build-up made of several waves, each one denser than the last and running straight into the next, ending in one long vacuum",
   },
   {
     id: "maelstrom",
@@ -1084,7 +1084,7 @@ export const PRESETS: ReadonlyArray<SoundtrackPreset> = [
     label: "The Abyss",
     tag: "Vast sucking build-ups",
     blurb:
-      "A near-silent drone, then one enormous build-up made of waves that each fall lower and press harder, a gasp between them, ending in a long vacuum that swallows the mix before it is slammed back.",
+      "A near-silent drone, then one enormous build-up made of waves that each press harder and run straight into the next, ending in a single long vacuum that swallows the mix before it is slammed back.",
     settings: {
       progression: "phrygian-ghosts",
       keyRoot: 2,

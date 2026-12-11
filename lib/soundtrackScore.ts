@@ -275,7 +275,7 @@ export function buildScore(s: SoundtrackSettings): Score {
   const beat = 60 / s.tempo;
   const bar = beat * 4;
   const arc = ARCS[s.arc];
-  const intensity = makeIntensity(arc.frames, D);
+  const horrorOn = s.horror > 0.02;
 
   /* ---- chords ---- */
   const barsPerChord = clamp(Math.round(9 / bar), 1, 4);
@@ -332,8 +332,10 @@ export function buildScore(s: SoundtrackSettings): Score {
     start: x * D,
     end: (arc.sections[i + 1]?.[0] ?? 1) * D,
   }));
-  const rises: Rise[] = [];
-  const arrivals: Arrival[] = [];
+  let rises: Rise[] = [];
+  let arrivals: Arrival[] = [];
+  /** The frame each arrival lands on, so the arc can be levelled up to it. */
+  let arrivalFrames: number[] = [];
   for (let i = 0; i < arc.frames.length - 1; i++) {
     const [x0, y0] = arc.frames[i];
     const [x1, y1] = arc.frames[i + 1];
@@ -344,8 +346,41 @@ export function buildScore(s: SoundtrackSettings): Score {
       const at = s.horror > 0.02 ? Math.round((x1 * D) / bar) * bar : x1 * D;
       rises.push({ start: x0 * D, end: at, to: y1 });
       arrivals.push({ t: at, strength: y1 });
+      arrivalFrames.push(i + 1);
     }
   }
+
+  /* ---- horror: ONE build-up, ONE gap ---- */
+  // A horror piece has a single build-up (to the biggest peak) and a single gap in it (the
+  // vacuum right before the hit). So only that peak is kept as an arrival, and the intensity
+  // never falls back before it: an arc like "spiral" climbs and drops several times, and
+  // every drop was a second, shorter gap in the build-up. After the peak the arc is free to
+  // fall as it likes (that is the aftermath, not a gap).
+  let frames = arc.frames;
+  if (horrorOn) {
+    let keep = -1;
+    arrivals.forEach((a, i) => {
+      // the strongest peak; on a tie the later one, which has the most room to build
+      if (keep < 0 || a.strength >= arrivals[keep].strength - 1e-9) keep = i;
+    });
+    let peakFrame = 0;
+    arc.frames.forEach(([, y], i) => {
+      if (y > arc.frames[peakFrame][1] + 1e-9) peakFrame = i;
+    });
+    if (keep >= 0) {
+      peakFrame = arrivalFrames[keep];
+      arrivals = [arrivals[keep]];
+      rises = [rises[keep]];
+      arrivalFrames = [arrivalFrames[keep]];
+    }
+    frames = arc.frames.map(([x, y], i) => {
+      if (i > peakFrame) return [x, y] as [number, number];
+      let top = y;
+      for (let k = 0; k < i; k++) top = Math.max(top, arc.frames[k][1]);
+      return [x, top] as [number, number];
+    });
+  }
+  const intensity = makeIntensity(frames, D);
 
   const buildups = planBuildups(
     { duration: D, beat, bar, arrivals, rises },
@@ -380,7 +415,7 @@ export function buildScore(s: SoundtrackSettings): Score {
     arrivals,
     rises,
     buildups,
-    horrorOn: s.horror > 0.02,
+    horrorOn,
     intensity,
   };
 }
