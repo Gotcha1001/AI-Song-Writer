@@ -124,7 +124,7 @@ export const LAYERS: ReadonlyArray<{
     id: "voices",
     label: "Murmuring voices",
     blurb:
-      "Half-heard talking in the dark: layered, repeated, drowned in echo and sometimes broken up. Never clear, never words",
+      "Half-heard talking in the dark: sometimes clear, with an echo, sometimes broken up, distorted and vague. A few clear whispers haunt the silence after the big build-up",
   },
   {
     id: "air",
@@ -506,6 +506,11 @@ export interface SoundtrackSettings {
   voiceWords: string;
   /** How much of the voices layer is real words rather than nonsense syllables, 0..1. */
   voiceWordMix: number;
+  /**
+   * How often a voice comes through CLEARLY (clean, with an audible echo) instead of vague
+   * and distorted, 0..1. 0 keeps every voice broken up and unclear.
+   */
+  voiceClarity: number;
   /** Show the chord of every bar, and follow the playhead, in the player. */
   showChords: boolean;
 }
@@ -576,6 +581,7 @@ export type KeptSettings = Pick<
   | "horrorMode"
   | "voiceWords"
   | "voiceWordMix"
+  | "voiceClarity"
   | "showChords"
 >;
 
@@ -1182,6 +1188,7 @@ export function settingsFromPreset(
     beatDirt: keep?.beatDirt ?? 0,
     voiceWords: keep?.voiceWords ?? "",
     voiceWordMix: keep?.voiceWordMix ?? 0.6,
+    voiceClarity: keep?.voiceClarity ?? 0.35,
     showChords: keep?.showChords ?? false,
     ...p.settings,
     progression: p.settings.progression ?? "auto",
@@ -1254,6 +1261,7 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     voiceWords:
       typeof raw.voiceWords === "string" ? raw.voiceWords.slice(0, 1500) : "",
     voiceWordMix: num(raw.voiceWordMix, 0, 1, 0.6),
+    voiceClarity: num(raw.voiceClarity, 0, 1, 0.35),
     showChords: raw.showChords === true,
   };
 }

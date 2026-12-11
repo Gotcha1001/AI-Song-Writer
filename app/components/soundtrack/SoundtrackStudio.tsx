@@ -277,6 +277,7 @@ export function SoundtrackStudio() {
           horrorMode: settings.horrorMode,
           voiceWords: settings.voiceWords,
           voiceWordMix: settings.voiceWordMix,
+          voiceClarity: settings.voiceClarity,
           showChords: settings.showChords,
         }),
       ),
@@ -661,6 +662,17 @@ export function SoundtrackStudio() {
                 settings.voiceWordMix < 0.01
                   ? "no words"
                   : `${Math.round(settings.voiceWordMix * 100)}%`
+              }
+            />
+            <SliderRow
+              label="Clear voices"
+              hint="How often a voice comes through clearly, clean and with an echo behind it, instead of vague and distorted. At 0 every voice stays broken up. Separately, a few clear whispers always haunt the silence after the big build-up when Horror is on."
+              value={Math.round(settings.voiceClarity * 100)}
+              onChange={(v) => update({ voiceClarity: v / 100 })}
+              display={
+                settings.voiceClarity < 0.01
+                  ? "all vague"
+                  : `${Math.round(settings.voiceClarity * 100)}%`
               }
             />
             <div className="space-y-1">

@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "postinstall": "node -e \"const f=require.resolve('mespeak/src/ESpeak.js'),fs=require('fs'),b=fs.readFileSync(f);try{new TextDecoder('utf-8',{fatal:true}).decode(b)}catch{fs.writeFileSync(f,b.toString('latin1'))}\""
   },
   "dependencies": {
     "@base-ui/react": "^1.2.0",

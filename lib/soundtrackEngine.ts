@@ -15,6 +15,9 @@
 //
 // Every layer has its OWN random generator (seed + layer name), so switching one
 // layer on or off never changes what the others play.
+//
+// Everything that is heard is in the rendered buffer, and so in the downloaded WAV: there is
+// no live-only layer.
 import {
   clamp,
   lerp,
@@ -48,6 +51,8 @@ import {
   murmur,
   speechVoice,
   type MurmurMood,
+  type SpeechMood,
+  roomImpulse,
   cello,
   braam,
   boom,
@@ -1453,17 +1458,22 @@ const buildWhispers: LayerBuilder = (e) => {
   }
 };
 
-/* ---- voices: half-heard talking, layered, repeated and drowned in echo ---- */
+/* ---- voices: half-heard talking, sometimes clear with an echo, sometimes broken up ---- */
 const buildVoices: LayerBuilder = (e) => {
   const { ctx, score } = e;
   const rng = e.rng("voices");
-  // always wet: a long echo and a big reverb, and only a little of the voice dry
-  const bus = e.bus("voices", { rev: 1, dly: 0.9, dry: 0.5 });
-  const moods: MurmurMood[] = ["whisper", "murmur", "crushed", "low"];
+  // VAGUE voices: always wet, a long echo and a big reverb, and only a little of the voice dry
+  const vague = e.bus("voices", { rev: 1, dly: 0.9, dry: 0.5 });
+  // CLEAR voices: mostly dry, so the word can be understood, with the echo turned up so it
+  // bounces from ear to ear behind it, and only a moderate reverb
+  const clear = e.bus("voices", { rev: 0.4, dly: 1, dry: 1 });
+  // the unclear moods, leaning on the broken ones (crushed and low) more than the soft ones
+  const vagueMoods: MurmurMood[] = ["whisper", "murmur", "crushed", "low"];
+  const vagueWeights = [1.5, 2, 3, 2.5];
   const flip = (p: number) => (rng.chance(0.5) ? p : -p);
   let t = rng.range(3, 7);
   while (t < score.duration - 5) {
-    // leave every build-up alone: its vacuum has to be empty
+    // leave every build-up alone: its vacuum is for the clear voices of buildVacuumVoices
     const bu = score.buildups.find(
       (b) => t > b.start - 2 * score.beat && t < b.hit + 3,
     );
@@ -1472,16 +1482,23 @@ const buildVoices: LayerBuilder = (e) => {
       continue;
     }
     const I = score.intensity(t);
-    // sometimes the voice says something: a real word, whispered, played the same unclear way
+    // sometimes a voice comes through CLEARLY, with an echo; the rest stay vague and distorted
+    const isClear = rng.chance(e.s.voiceClarity);
+    const bus = isClear ? clear : vague;
+    // sometimes the voice says something: a real word, whispered
     if (e.words.length > 0 && rng.chance(e.s.voiceWordMix)) {
       const word = rng.pick(e.words);
-      const mood = rng.weighted(moods, [3, 3, 2, 1.5]);
-      const repeats = rng.weighted([2, 3, 4, 5], [3, 4, 3, 1]);
-      const level = 1.0 * (0.55 + 0.6 * I);
-      const rate = rng.range(0.8, 1);
-      const pan = flip(rng.range(0.2, 0.9));
-      const gap = rng.range(0.8, 2.6);
-      const reverse = rng.chance(0.2);
+      const mood: SpeechMood = isClear
+        ? "clear"
+        : rng.weighted(vagueMoods, vagueWeights);
+      const repeats = isClear
+        ? rng.weighted([1, 2], [3, 1])
+        : rng.weighted([2, 3, 4, 5], [3, 4, 3, 1]);
+      const level = (isClear ? 1.15 : 1.0) * (0.55 + 0.6 * I);
+      const rate = isClear ? rng.range(0.93, 1) : rng.range(0.8, 1);
+      const pan = flip(isClear ? rng.range(0.15, 0.6) : rng.range(0.2, 0.9));
+      const gap = isClear ? rng.range(1.3, 2.8) : rng.range(0.8, 2.6);
+      const reverse = !isClear && rng.chance(0.2);
       let at = t;
       for (let r = 0; r < repeats; r++) {
         // every repeat: quieter, darker, a little slower, as if it were going away
@@ -1492,16 +1509,18 @@ const buildVoices: LayerBuilder = (e) => {
             t: at,
             buffer: reverse && r % 2 === 0 ? word.backward : word.forward,
             mood,
-            rate: rate * (1 - 0.03 * r),
-            level: level * Math.pow(0.72, r),
+            rate: rate * (1 - (isClear ? 0.02 : 0.03) * r),
+            level: level * Math.pow(isClear ? 0.6 : 0.72, r),
             pan0: pan,
-            pan1: -pan * rng.range(0.2, 1),
-            dark: r / 5,
+            pan1: isClear
+              ? -pan * rng.range(0.1, 0.5)
+              : -pan * rng.range(0.2, 1),
+            dark: isClear ? 0.1 * r : 0.2 + r / 5,
           },
           rng,
         );
-        // the same word again, a breath later in the other ear
-        if (r === 0 && rng.chance(0.45))
+        // vague only: the same word again, a breath later in the other ear
+        if (!isClear && r === 0 && rng.chance(0.45))
           speechVoice(
             ctx,
             bus,
@@ -1523,13 +1542,18 @@ const buildVoices: LayerBuilder = (e) => {
       continue;
     }
     const phrase = makeMurmurPhrase(rng);
-    const mood = rng.weighted(moods, [3, 3, 2, 1.5]);
-    const repeats = rng.weighted([1, 2, 3, 4], [2, 4, 3, 2]);
+    // clear nonsense is a plain breathy whisper: no voiced buzz, no crushing, no low growl
+    const mood: MurmurMood = isClear
+      ? "whisper"
+      : rng.weighted(vagueMoods, vagueWeights);
+    const repeats = isClear
+      ? rng.weighted([1, 2], [3, 1])
+      : rng.weighted([1, 2, 3, 4], [2, 4, 3, 2]);
     const hz = mood === "low" ? rng.range(70, 100) : rng.range(105, 170);
-    const level = 0.95 * (0.55 + 0.6 * I);
+    const level = (isClear ? 1.05 : 0.95) * (0.55 + 0.6 * I);
     const gap = rng.range(0.6, 2.2) + phrase.dur * 0.2;
     const pan = flip(rng.range(0.2, 0.9));
-    const reverse = rng.chance(0.25);
+    const reverse = !isClear && rng.chance(0.25);
     let at = t;
     for (let r = 0; r < repeats; r++) {
       // each repeat is softer, darker and a little more broken than the one before
@@ -1541,16 +1565,16 @@ const buildVoices: LayerBuilder = (e) => {
           phrase,
           mood,
           hz: hz * (1 - 0.012 * r),
-          level: level * Math.pow(0.7, r),
+          level: level * Math.pow(isClear ? 0.6 : 0.7, r),
           pan0: pan,
           pan1: -pan * rng.range(0.2, 1),
-          dark: r / 4,
+          dark: isClear ? 0.05 * r : 0.15 + r / 4,
           reverse,
         },
         rng,
       );
-      // a second voice on top of the first: same words, another breath, other ear
-      if (r === 0 && rng.chance(0.4))
+      // vague only: a second voice on top of the first, same words, another breath, other ear
+      if (!isClear && r === 0 && rng.chance(0.4))
         murmur(
           ctx,
           bus,
@@ -1572,6 +1596,147 @@ const buildVoices: LayerBuilder = (e) => {
     t = at + rng.range(4, 12) * lerp(1.3, 0.7, I);
   }
 };
+
+/* ---- voices in the vacuum: clear, close and haunting, only in the silence of the build-up ---- */
+/**
+ * The vacuum at the end of the big build-up sucks the whole mix down into near silence. In that
+ * silence a few voices come through CLEARLY: close, dry, with a slight reverb and a tiny
+ * delay of their own, and nowhere else in the piece. They go straight to the output, the same
+ * way the horror sound does, so the suck that empties the rest of the mix does not touch them.
+ * They only play when the horror build-up is on and the Murmuring voices layer is on, and they
+ * are part of the rendered buffer, so they are in the downloaded WAV.
+ */
+function buildVacuumVoices(e: Env): void {
+  const { ctx, score, s } = e;
+  if (score.buildups.length === 0) return;
+  const rng = e.rng("vacuum-voices");
+  const beat = score.beat;
+
+  /* its own small chain: close and dry, a slight room, a tiny ping-pong delay */
+  const input = gainNode(ctx, 0.42 * taper(s.layers.voices));
+  const tone = filterNode(ctx, "lowpass", lerp(10000, 5600, s.darkness), 0.5);
+  input.connect(tone).connect(ctx.destination);
+
+  const revIn = gainNode(ctx, 1);
+  const room = ctx.createConvolver();
+  room.buffer = roomImpulse(ctx, 1.5);
+  revIn
+    .connect(filterNode(ctx, "highpass", 260, 0.6))
+    .connect(room)
+    .connect(filterNode(ctx, "lowpass", 4200, 0.5))
+    .connect(gainNode(ctx, 0.55))
+    .connect(ctx.destination);
+  // the slight reverb: only a little of the voice goes into the room
+  tone.connect(gainNode(ctx, 0.3)).connect(revIn);
+
+  const tiny = clamp(beat * 0.25, 0.09, 0.22);
+  const dIn = gainNode(ctx, 0.34);
+  const dL = ctx.createDelay(1);
+  const dR = ctx.createDelay(1);
+  dL.delayTime.value = tiny;
+  dR.delayTime.value = tiny * 1.4;
+  const fbHp = filterNode(ctx, "highpass", 240, 0.5);
+  const fbL = filterNode(ctx, "lowpass", 3000, 0.5);
+  const fbR = filterNode(ctx, "lowpass", 2800, 0.5);
+  tone.connect(dIn).connect(fbHp).connect(dL);
+  dL.connect(fbL).connect(gainNode(ctx, 0.4)).connect(dR);
+  dR.connect(fbR).connect(gainNode(ctx, 0.4)).connect(dL);
+  const echoOut = gainNode(ctx, 0.9);
+  dL.connect(panNode(ctx, -0.55)).connect(echoOut);
+  dR.connect(panNode(ctx, 0.55)).connect(echoOut);
+  echoOut.connect(ctx.destination);
+  echoOut.connect(gainNode(ctx, 0.3)).connect(revIn);
+
+  /* the voices, planned inside the vacuum of every build-up */
+  for (const b of score.buildups) {
+    const vac0 = b.hit - b.vacuumBeats * beat;
+    // the hit takes over: nothing is still being said when it lands
+    const end = b.hit - 0.12;
+    const real = b.kind === "arrival" ? 1 : 0.8;
+    let t = vac0 + 0.3 * beat;
+    const room0 = end - t;
+    const count = room0 > 4.2 ? 3 : room0 > 2.4 ? 2 : 1;
+    const used = new Set<number>();
+    let side = rng.chance(0.5) ? 1 : -1;
+    for (let k = 0; k < count; k++) {
+      const rate = rng.range(0.92, 0.98);
+      const left = end - t;
+      // a voice that comes later is quieter, farther away and in the other ear
+      const level = real * Math.pow(0.62, k);
+      const dark = 0.12 * k;
+      const pan0 = side * rng.range(0.2, 0.4);
+      const pan1 = -pan0 * rng.range(0.1, 0.5);
+      let dur = 0;
+      let playRate = rate;
+      if (e.words.length > 0) {
+        // real words that still fit before the hit; if none does, the shortest one, a touch
+        // faster, from the very start of the vacuum
+        let pool = e.words
+          .map((w, i) => ({ w, i }))
+          .filter(
+            ({ w, i }) => !used.has(i) && w.forward.duration / rate <= left,
+          );
+        if (pool.length === 0)
+          pool = e.words
+            .map((w, i) => ({ w, i }))
+            .filter(({ w }) => w.forward.duration / rate <= left);
+        if (pool.length === 0) {
+          if (k > 0) break;
+          const shortest = e.words
+            .map((w, i) => ({ w, i }))
+            .sort((a, b2) => a.w.forward.duration - b2.w.forward.duration)[0];
+          pool = [shortest];
+          t = vac0 + 0.05;
+          playRate = 1.08;
+        }
+        const pick = rng.pick(pool);
+        used.add(pick.i);
+        dur = speechVoice(
+          ctx,
+          input,
+          {
+            t,
+            buffer: pick.w.forward,
+            mood: "clear",
+            rate: playRate,
+            level,
+            pan0,
+            pan1,
+            dark,
+          },
+          rng,
+        );
+      } else {
+        // no words (switched off, or they could not be made): a clean, breathy whisper
+        let phrase = makeMurmurPhrase(rng);
+        for (let tries = 0; tries < 8 && phrase.dur > left; tries++)
+          phrase = makeMurmurPhrase(rng);
+        if (phrase.dur > left) break;
+        murmur(
+          ctx,
+          input,
+          {
+            t,
+            phrase,
+            mood: "whisper",
+            hz: 120,
+            level: level * 1.05,
+            pan0,
+            pan1,
+            dark,
+            reverse: false,
+          },
+          rng,
+        );
+        dur = phrase.dur;
+      }
+      side = -side;
+      // a breath of silence for the tiny delay to ring into before the next voice
+      t += dur + rng.range(0.3, 0.7) * beat;
+      if (t >= end - 0.3) break;
+    }
+  }
+}
 
 /* ---- air: wind, rumble, hiss, crackle ---- */
 const buildAir: LayerBuilder = (e) => {
@@ -1718,6 +1883,13 @@ export function buildGraph(
   if (s.beat && !solo) buildBeat(ctx, s, score, m);
   // the optional horror build-ups: with horror at 0 there are none, and nothing is added
   if (s.horror > 0.01 && !solo) buildHorror(ctx, s, score, m);
+  // the clear, haunting voices in the vacuum of the build-up (they need the voices layer)
+  if (
+    s.horror > 0.01 &&
+    s.layers.voices >= 0.01 &&
+    (!solo || solo === "voices")
+  )
+    buildVacuumVoices(env);
 }
 
 /* ------------------------------------------------------------------------- */
