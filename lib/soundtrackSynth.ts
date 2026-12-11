@@ -299,6 +299,40 @@ export function hallImpulse(ctx: Ctx, size: number): AudioBuffer {
 }
 
 /**
+ * A small, dark room: about `seconds` long, with the high end dying first. It is the "slight
+ * reverb" for the voices that haunt the silence after the big build-up.
+ */
+export function roomImpulse(ctx: Ctx, seconds = 1.5): AudioBuffer {
+  const rt60 = seconds * 0.62;
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * seconds);
+  const buf = ctx.createBuffer(2, len, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    let seed = ch === 0 ? 0x2c9b1d37 : 0x51ed270b;
+    const rnd = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const d = buf.getChannelData(ch);
+    let lp1 = 0;
+    let lp2 = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const env = Math.exp((-6.91 * t) / rt60);
+      const fadeIn = Math.pow(Math.min(1, t / 0.015), 2);
+      const k = 0.06 + 0.5 * Math.exp(-t / (rt60 * 0.3));
+      const n = rnd() * 2 - 1;
+      lp1 += k * (n - lp1);
+      lp2 += k * (lp1 - lp2);
+      d[i] = lp2 * env * fadeIn;
+    }
+    const taper = Math.floor(sr * 0.1);
+    for (let i = 0; i < taper; i++) d[len - 1 - i] *= i / taper;
+  }
+  return buf;
+}
+
+/**
  * A bright, glittering tail for the "shimmer" send: about 6 s of noise with the low
  * end stripped out, slowly swelling and ebbing (a different rate in each ear), so
  * everything sent through it blooms and sparkles instead of just fading.
@@ -1587,10 +1621,15 @@ export function murmur(
   }
 }
 
+/** The moods of a spoken word: the four unclear ones, and "clear" (clean, no distortion). */
+export type SpeechMood = MurmurMood | "clear";
+
 /**
- * A real recorded-in-code word (whispered by eSpeak, see soundtrackSpeech.ts) played the same
- * unclear way as the murmurs: slowed or sped, warbling in pitch, low-passed, and for some moods
- * crushed and clipped. Returns how long it lasts, so the caller can space its repeats.
+ * A real recorded-in-code word (whispered by eSpeak, see soundtrackSpeech.ts). Most moods play
+ * it the unclear way of the murmurs: slowed or sped, warbling in pitch, low-passed, and for
+ * some moods crushed and clipped. The "clear" mood is the opposite: the word as it is, with a
+ * steady pitch, an open top end and a little lift where the consonants are, so it can be
+ * understood. Returns how long it lasts, so the caller can space its repeats.
  */
 export function speechVoice(
   ctx: Ctx,
@@ -1598,7 +1637,7 @@ export function speechVoice(
   o: {
     t: number;
     buffer: AudioBuffer;
-    mood: MurmurMood;
+    mood: SpeechMood;
     /** Playback speed: below 1 is slower and lower. */
     rate: number;
     level: number;
@@ -1616,19 +1655,29 @@ export function speechVoice(
   src.playbackRate.value = rate;
   // a slow, small wobble in the pitch: tape that is not quite steady
   const wob = oscNode(ctx, "sine", rng.range(0.4, 1.6));
-  wob.connect(gainNode(ctx, 0.025 * rate)).connect(src.playbackRate);
-  const hp = filterNode(ctx, "highpass", o.mood === "low" ? 90 : 180, 0.7);
+  const clear = o.mood === "clear";
+  wob
+    .connect(gainNode(ctx, (clear ? 0.005 : 0.025) * rate))
+    .connect(src.playbackRate);
+  const hp = filterNode(
+    ctx,
+    "highpass",
+    o.mood === "low" ? 90 : clear ? 130 : 180,
+    0.7,
+  );
   const lp = filterNode(
     ctx,
     "lowpass",
     lerp(
-      o.mood === "whisper"
-        ? 6000
-        : o.mood === "murmur"
-          ? 4500
-          : o.mood === "low"
-            ? 2200
-            : 3400,
+      clear
+        ? 7600
+        : o.mood === "whisper"
+          ? 6000
+          : o.mood === "murmur"
+            ? 4500
+            : o.mood === "low"
+              ? 2200
+              : 3400,
       900,
       clamp(o.dark ?? 0, 0, 1),
     ),
@@ -1649,6 +1698,11 @@ export function speechVoice(
       .connect(shaperNode(ctx, tanhCurve(2)))
       .connect(gainNode(ctx, 0.5))
       .connect(lp);
+  } else if (clear) {
+    // a little lift where the consonants live, so the word stays understandable
+    const presence = filterNode(ctx, "peaking", 2600, 0.8);
+    presence.gain.value = 4;
+    src.connect(hp).connect(presence).connect(lp);
   } else {
     src.connect(hp).connect(lp);
   }
