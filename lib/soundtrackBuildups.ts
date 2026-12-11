@@ -16,15 +16,16 @@
 // There are three modes (horrorMode), all counted backwards from the hit:
 //   halving    the rule above, exactly as it always was;
 //   abyss      VAST: a long build-up of two or three WAVES. Each wave is a whole halving
-//              cycle that starts denser and with more layers than the one before, and ends in
-//              a one-beat GASP (the mix dips and the inhale starts again, higher), before the
-//              last wave runs into a long vacuum of 2 to 4 beats;
+//              cycle that starts denser and with more layers than the one before. The waves
+//              run straight into each other (no dip, no silence between them), so the only
+//              gap in the whole build-up is the long vacuum of 2 to 4 beats at the end;
 //   maelstrom  OVERWHELMING: the stages are Fibonacci lengths (13, 8, 5, 3, 2, 1, 1 beats)
 //              and a new PRIME rhythm (2, 3, 5, 7, 11, 13 against the beat) enters at each
 //              one. Every lane is counted back from the hit, so they all land on it together.
 //
-// There is exactly ONE build-up in a piece (the biggest peak). Everything else is soundscape,
-// so the build-up means something. Its vacuum is long (3 to 6 beats) so the silence before
+// There is exactly ONE build-up in a piece (the biggest peak) and exactly ONE gap in it: the
+// vacuum right before the hit. Nothing inside the build-up falls silent or dips. Everything
+// else is soundscape, so the build-up means something. Its vacuum is long (3 to 6 beats) so the silence before
 // the hit has room to be felt, and the hit sits on the first beat of a bar (the score snaps
 // arrivals to the bar when horror is on), so the drums and every layer come back in time.
 import { clamp, type Rng } from "@/lib/soundtrackMath";
@@ -49,7 +50,8 @@ export interface Buildup {
    *  gives you only a sting: the dread of something that does not come. */
   kind: "arrival" | "false";
   mode: HorrorMode;
-  /** Times of the one-beat gasps between waves (abyss only). */
+  /** Always empty now: there is no gap between waves, only the one vacuum before the hit.
+   *  Kept so older code that reads it keeps working. */
   gasps: number[];
   /** First second of the build-up. */
   start: number;
@@ -163,16 +165,9 @@ function make(
   if (mode === "abyss") {
     const waves = waveLengths(body);
     waves.forEach((wl, w) => {
-      const last = w === waves.length - 1;
-      // every wave but the last ends in a one-beat gasp: the mix dips, the inhale resets
-      const gasp = last ? 0 : 1;
-      halvingStages(wl - gasp, 0).forEach((len, i) =>
-        add(len, i, w, i + 2 * w),
-      );
-      if (!last) {
-        t += gasp * beat;
-        gasps.push(t - gasp * beat);
-      }
+      // the waves run straight on: no gasp, no silence, no dip between them. The one and only
+      // gap of the build-up is the vacuum at its end.
+      halvingStages(wl, 0).forEach((len, i) => add(len, i, w, i + 2 * w));
     });
   } else if (mode === "maelstrom") {
     fibonacciStages(body).forEach((len, i) => add(len, i, 0, i));
