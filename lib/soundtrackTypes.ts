@@ -127,7 +127,7 @@ export const LAYERS: ReadonlyArray<{
     id: "voices",
     label: "Murmuring voices",
     blurb:
-      "Half-heard talking in the dark: sometimes clear, with an echo, sometimes broken up, distorted and vague. A few clear whispers haunt the silence after the big build-up",
+      "Half-heard talking in the dark: sometimes clear, with an echo, mostly whispered and vague, drowned in echo and delay and slightly distorted. A few clear whispers haunt the silence after the big build-up",
   },
   {
     id: "guitarScreech",
@@ -529,7 +529,7 @@ export interface SoundtrackSettings {
   voiceWordMix: number;
   /**
    * How often a voice comes through CLEARLY (clean, with an audible echo) instead of vague
-   * and distorted, 0..1. 0 keeps every voice broken up and unclear.
+   * and slightly distorted, 0..1. 0 keeps every voice broken up and unclear.
    */
   voiceClarity: number;
   /** Show the chord of every bar, and follow the playhead, in the player. */

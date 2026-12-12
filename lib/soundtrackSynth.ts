@@ -1484,7 +1484,8 @@ export function makeMurmurPhrase(rng: Rng): MurmurPhrase {
  * it. The moods make it unclear on purpose:
  *   whisper   breath only, no pitch at all
  *   murmur    a low, breathy voice under the breath
- *   crushed   the same, bit-crushed and clipped: broken, like a bad radio
+ *   crushed   a breathy whisper with only a trace of voice and a slight, soft distortion
+ *             (warm saturation, no bit-crushing: it used to sound robotic)
  *   low       slowed-down formants and a very low voice: something large, speaking
  * Some phrases swell in backwards (slow rise, sudden cut), so they feel played in reverse.
  * The same `phrase` can be played again and again for the repeating, haunting effect.
@@ -1520,7 +1521,8 @@ export function murmur(
     saw = oscNode(ctx, "sawtooth", o.hz);
     const vib = oscNode(ctx, "sine", rng.range(3.5, 6));
     vib.connect(gainNode(ctx, 22)).connect(saw.detune);
-    saw.connect(gainNode(ctx, 0.3)).connect(src);
+    // the "crushed" mood is mostly breath: a buzzing voice under it sounded robotic
+    saw.connect(gainNode(ctx, mood === "crushed" ? 0.1 : 0.3)).connect(src);
     nodes.push(saw, vib);
   }
 
@@ -1577,7 +1579,7 @@ export function murmur(
   }
   amp.gain.setValueAtTime(0, t + 0.01);
 
-  // never clear: low-passed, and for some moods crushed and clipped as well
+  // never clear: low-passed, and for some moods slightly saturated as well
   const lp = filterNode(
     ctx,
     "lowpass",
@@ -1595,11 +1597,11 @@ export function murmur(
     0.6,
   );
   if (mood === "crushed") {
+    // a slight, soft distortion only: warm saturation, no bit-crushing, no hard clipping
     chainIn
-      .connect(gainNode(ctx, 3))
-      .connect(shaperNode(ctx, crushCurve(3.5), "none"))
-      .connect(shaperNode(ctx, tanhCurve(2.5)))
-      .connect(gainNode(ctx, 0.35))
+      .connect(gainNode(ctx, 1.7))
+      .connect(shaperNode(ctx, tanhCurve(1.6)))
+      .connect(gainNode(ctx, 0.5))
       .connect(lp);
   } else if (mood === "low") {
     chainIn
@@ -1627,7 +1629,7 @@ export type SpeechMood = MurmurMood | "clear";
 /**
  * A real recorded-in-code word (whispered by eSpeak, see soundtrackSpeech.ts). Most moods play
  * it the unclear way of the murmurs: slowed or sped, warbling in pitch, low-passed, and for
- * some moods crushed and clipped. The "clear" mood is the opposite: the word as it is, with a
+ * some moods slightly saturated. The "clear" mood is the opposite: the word as it is, with a
  * steady pitch, an open top end and a little lift where the consonants are, so it can be
  * understood. Returns how long it lasts, so the caller can space its repeats.
  */
@@ -1684,12 +1686,12 @@ export function speechVoice(
     0.6,
   );
   if (o.mood === "crushed") {
+    // a slight, soft distortion only: warm saturation, no bit-crushing, no hard clipping
     src
       .connect(hp)
-      .connect(gainNode(ctx, 3))
-      .connect(shaperNode(ctx, crushCurve(4), "none"))
-      .connect(shaperNode(ctx, tanhCurve(2.5)))
-      .connect(gainNode(ctx, 0.35))
+      .connect(gainNode(ctx, 1.7))
+      .connect(shaperNode(ctx, tanhCurve(1.6)))
+      .connect(gainNode(ctx, 0.5))
       .connect(lp);
   } else if (o.mood === "low") {
     src
