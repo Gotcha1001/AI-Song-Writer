@@ -169,7 +169,7 @@ export function breathy(
   const BANDS = 22;
   const LO = 170;
   // the top used to reach 6.4 kHz: that is where a noise-only whisper turns into white-noise hiss
-  const HI = Math.min(5600, sampleRate * 0.45);
+  const HI = Math.min(6000, sampleRate * 0.45);
   // each band a little more than one band-spacing wide, so the bands overlap and blur together
   const spacing = Math.log2(HI / LO) / (BANDS - 1);
   const bw = spacing * 1.25;
@@ -224,7 +224,7 @@ export function breathy(
     const norm = 1 / Math.sqrt(ss / n + 1e-12);
     // how much of this band is voice rather than breath: most of it down low, none up high
     const vw =
-      hz < 2200 ? VOICED : hz < 4200 ? VOICED * (1 - (hz - 2200) / 2000) : 0;
+      hz < 1800 ? VOICED : hz < 3600 ? VOICED * (1 - (hz - 1800) / 1800) : 0;
     let vCarrier: Float32Array | null = null;
     let vNorm = 0;
     if (vw > 0.001) {
@@ -236,7 +236,7 @@ export function breathy(
     const nGain = Math.sqrt(1 - vw);
     const vGain = Math.sqrt(vw);
     // the synthetic hiss lives up here: ease it off (from lower down, and steeper, than before)
-    const tilt = hz > 2600 ? Math.pow(2600 / hz, 1.7) : 1;
+    const tilt = hz > 3400 ? Math.pow(3400 / hz, 1.5) : 1;
     const g = norm * tilt;
     for (let i = 0; i < n; i++) {
       const c = vCarrier

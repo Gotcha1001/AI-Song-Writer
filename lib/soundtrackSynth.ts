@@ -1634,7 +1634,102 @@ export function murmur(
 }
 
 /** The moods of a spoken word: the four unclear ones, and "clear" (clean, no distortion). */
-export type SpeechMood = MurmurMood | "clear";
+export type SpeechMood = MurmurMood | "clear" | "drone";
+
+/** Detune of each layer of the drone voice, in cents, and how loud each one is. */
+const DRONE_LAYERS: ReadonlyArray<
+  [cents: number, gain: number, delay: number]
+> = [
+  [-24, 0.7, 0.0],
+  [0, 1.0, 0.035],
+  [19, 0.7, 0.08],
+  [-1200 + 7, 0.55, 0.0], // an octave below, a hair flat: the weight of the drone
+];
+
+/**
+ * The "drone" mood of a spoken word: the word slowed to about half speed, so it drags out
+ * and drops in pitch, and played as several copies a few cents apart (plus one an octave
+ * down) so they slowly beat against each other like a detuned drone. It is warm and dark:
+ * soft saturation, a low-pass, and a slow swell in and out so nothing clicks. Returns how
+ * long it lasts.
+ */
+function droneVoice(
+  ctx: Ctx,
+  out: AudioNode,
+  o: {
+    t: number;
+    buffer: AudioBuffer;
+    rate: number;
+    level: number;
+    pan0: number;
+    pan1: number;
+    dark?: number;
+  },
+  rng: Rng,
+): number {
+  const base = o.rate * 0.5;
+  // the slowest layer sets the length
+  const slowest =
+    base * 2 ** (Math.min(...DRONE_LAYERS.map((l) => l[0])) / 1200);
+  const dur = o.buffer.duration / slowest;
+  const sum = gainNode(ctx, 1);
+  const nodes: AudioScheduledSourceNode[] = [];
+  for (const [cents, gain, delay] of DRONE_LAYERS) {
+    const src = ctx.createBufferSource();
+    src.buffer = o.buffer;
+    const r = base * 2 ** (cents / 1200);
+    src.playbackRate.value = r;
+    // each copy drifts a little on its own, so the beating never settles
+    const wob = oscNode(ctx, "sine", rng.range(0.15, 0.6));
+    wob.connect(gainNode(ctx, 0.012 * r)).connect(src.playbackRate);
+    src.connect(gainNode(ctx, gain)).connect(sum);
+    src.start(o.t + delay);
+    src.stop(o.t + delay + o.buffer.duration / r + 0.05);
+    wob.start(o.t);
+    wob.stop(o.t + dur + 0.2);
+    nodes.push(src, wob);
+  }
+  // a slow swell in and out
+  const amp = gainNode(ctx, 0);
+  const swell = Math.min(0.35, dur * 0.25);
+  amp.gain.setValueAtTime(0, o.t);
+  amp.gain.linearRampToValueAtTime(1, o.t + swell);
+  amp.gain.setValueAtTime(1, Math.max(o.t + swell, o.t + dur - swell * 1.4));
+  amp.gain.linearRampToValueAtTime(0, o.t + dur);
+  const hp = filterNode(ctx, "highpass", 55, 0.7);
+  const lp = filterNode(
+    ctx,
+    "lowpass",
+    lerp(1900, 700, clamp(o.dark ?? 0, 0, 1)),
+    0.6,
+  );
+  sum
+    .connect(amp)
+    .connect(hp)
+    .connect(gainNode(ctx, 1.6))
+    .connect(shaperNode(ctx, tanhCurve(1.4)))
+    .connect(gainNode(ctx, 0.55))
+    .connect(lp);
+  const pan = panNode(ctx, o.pan0);
+  pan.pan.setValueAtTime(o.pan0, o.t);
+  pan.pan.linearRampToValueAtTime(o.pan1, o.t + dur);
+  lp.connect(gainNode(ctx, o.level * DRONE_LEVEL))
+    .connect(pan)
+    .connect(out);
+  return dur;
+}
+
+/** Loudness of the drone voice against the other moods (it is slow and low, so it needs a lift). */
+const DRONE_LEVEL = 1.0;
+
+/**
+ * Loudness of the spoken words (not the drone). Taking the hiss out of the voices also took out
+ * some of what makes them audible, so the words are lifted a little: it is what lets them sit
+ * above the pads and drones. Raise it if the voices are too quiet, lower it if too loud.
+ */
+const WORD_LEVEL = 1.5;
+/** Lift (dB) at about 2 kHz, the range that carries a voice through a busy mix. */
+const WORD_PRESENCE_DB = 4;
 
 /**
  * A real recorded-in-code word (whispered by eSpeak, see soundtrackSpeech.ts). Most moods play
@@ -1659,6 +1754,7 @@ export function speechVoice(
   },
   rng: Rng,
 ): number {
+  if (o.mood === "drone") return droneVoice(ctx, out, o, rng);
   const rate =
     o.rate * (o.mood === "low" ? 0.74 : o.mood === "murmur" ? 0.92 : 1);
   const dur = o.buffer.duration / rate;
@@ -1671,6 +1767,10 @@ export function speechVoice(
   wob
     .connect(gainNode(ctx, (clear ? 0.005 : 0.025) * rate))
     .connect(src.playbackRate);
+  // the same lift for every mood, so the voice carries through the pads and drones
+  const lift = filterNode(ctx, "peaking", 2000, 0.8);
+  lift.gain.value = clear ? WORD_PRESENCE_DB * 0.4 : WORD_PRESENCE_DB;
+  src.connect(lift);
   const hp = filterNode(
     ctx,
     "highpass",
@@ -1697,14 +1797,14 @@ export function speechVoice(
   );
   if (o.mood === "crushed") {
     // a slight, soft distortion only: warm saturation, no bit-crushing, no hard clipping
-    src
+    lift
       .connect(hp)
       .connect(gainNode(ctx, 1.7))
       .connect(shaperNode(ctx, tanhCurve(1.6)))
       .connect(gainNode(ctx, 0.5))
       .connect(lp);
   } else if (o.mood === "low") {
-    src
+    lift
       .connect(hp)
       .connect(gainNode(ctx, 2))
       .connect(shaperNode(ctx, tanhCurve(2)))
@@ -1720,21 +1820,25 @@ export function speechVoice(
     tilt.gain.value = -2.5;
     const warm = filterNode(ctx, "lowshelf", 260, 0.7);
     warm.gain.value = 4;
-    src.connect(hp).connect(warm).connect(presence).connect(tilt).connect(lp);
+    lift.connect(hp).connect(warm).connect(presence).connect(tilt).connect(lp);
   } else if (o.mood === "whisper") {
     // the same EQ treatment: less hiss on top, a little body underneath
     const tilt = filterNode(ctx, "highshelf", 2800, 0.7);
     tilt.gain.value = -2.5;
     const warm = filterNode(ctx, "lowshelf", 260, 0.7);
     warm.gain.value = 3;
-    src.connect(hp).connect(warm).connect(tilt).connect(lp);
+    lift.connect(hp).connect(warm).connect(tilt).connect(lp);
   } else {
-    src.connect(hp).connect(lp);
+    lift.connect(hp).connect(lp);
   }
   const pan = panNode(ctx, o.pan0);
   pan.pan.setValueAtTime(o.pan0, o.t);
   pan.pan.linearRampToValueAtTime(o.pan1, o.t + dur);
-  lp.connect(gainNode(ctx, o.level)).connect(pan).connect(out);
+  // the clear words (the ones after the build-up) get the full lift; the vague, echoing ones
+  // are already wrapped in reverb and delay, so a little less
+  lp.connect(gainNode(ctx, o.level * WORD_LEVEL * (clear ? 1 : 0.88)))
+    .connect(pan)
+    .connect(out);
   src.start(o.t);
   src.stop(o.t + dur + 0.05);
   wob.start(o.t);
