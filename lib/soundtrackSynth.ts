@@ -1514,17 +1514,20 @@ export function murmur(
   const shift = mood === "low" ? 0.78 : 1;
   const src = gainNode(ctx, 1);
   const nz = noiseSource(ctx, "white", o.t, T + 0.1, rng);
-  nz.connect(gainNode(ctx, voiced ? 0.55 : 0.9)).connect(src);
+  // the whisper used to be pure noise with no pitch under it: it hissed like white noise.
+  // It is now mostly breath with a faint, low voice under it, like the other moods
+  nz.connect(gainNode(ctx, voiced ? 0.55 : 0.75)).connect(src);
   const nodes: AudioScheduledSourceNode[] = [];
-  let saw: OscillatorNode | null = null;
-  if (voiced) {
-    saw = oscNode(ctx, "sawtooth", o.hz);
-    const vib = oscNode(ctx, "sine", rng.range(3.5, 6));
-    vib.connect(gainNode(ctx, 22)).connect(saw.detune);
-    // the "crushed" mood is mostly breath: a buzzing voice under it sounded robotic
-    saw.connect(gainNode(ctx, mood === "crushed" ? 0.1 : 0.3)).connect(src);
-    nodes.push(saw, vib);
-  }
+  const saw = oscNode(ctx, "sawtooth", o.hz);
+  const vib = oscNode(ctx, "sine", rng.range(3.5, 6));
+  vib.connect(gainNode(ctx, 22)).connect(saw.detune);
+  // the "crushed" mood is mostly breath: a buzzing voice under it sounded robotic
+  saw
+    .connect(
+      gainNode(ctx, mood === "whisper" ? 0.12 : mood === "crushed" ? 0.1 : 0.3),
+    )
+    .connect(src);
+  nodes.push(saw, vib);
 
   const first = VOWELS[phrase.syllables[0]?.vowel] ?? VOWELS.a;
   const amp = gainNode(ctx, 0);
@@ -1548,7 +1551,7 @@ export function murmur(
     formants.forEach((bp, i) =>
       bp.frequency.setTargetAtTime(f[i] * shift, t, 0.03),
     );
-    if (saw) saw.frequency.setTargetAtTime(o.hz * 2 ** (sy.semi / 12), t, 0.05);
+    saw.frequency.setTargetAtTime(o.hz * 2 ** (sy.semi / 12), t, 0.05);
     const peak = 0.65 + 0.35 * rng.next();
     const rise = sy.onset === "h" ? 0.55 : 0.22;
     if (o.reverse) {
@@ -1568,11 +1571,11 @@ export function murmur(
       const bf = filterNode(
         ctx,
         hiss ? "bandpass" : "highpass",
-        hiss ? 5200 : 1900,
-        hiss ? 1.2 : 0.7,
+        hiss ? 3400 : 1900,
+        hiss ? 1.0 : 0.7,
       );
       const bg = gainNode(ctx, 0);
-      percussiveEnv(bg.gain, t, hiss ? 0.5 : 0.7, hiss ? 0.1 : 0.03, 0.004);
+      percussiveEnv(bg.gain, t, hiss ? 0.32 : 0.7, hiss ? 0.1 : 0.03, 0.004);
       bn.connect(bf).connect(bg).connect(chainIn);
     }
     t += sy.dur + sy.gap;
@@ -1585,7 +1588,7 @@ export function murmur(
     "lowpass",
     lerp(
       mood === "whisper"
-        ? 5600
+        ? 3400
         : mood === "murmur"
           ? 4200
           : mood === "low"
@@ -1596,7 +1599,14 @@ export function murmur(
     ),
     0.6,
   );
-  if (mood === "crushed") {
+  if (mood === "whisper") {
+    // EQ: take the hiss off the top and add a little warmth underneath
+    const tilt = filterNode(ctx, "highshelf", 2200, 0.7);
+    tilt.gain.value = -7;
+    const warm = filterNode(ctx, "lowshelf", 260, 0.7);
+    warm.gain.value = 4;
+    chainIn.connect(warm).connect(tilt).connect(lp);
+  } else if (mood === "crushed") {
     // a slight, soft distortion only: warm saturation, no bit-crushing, no hard clipping
     chainIn
       .connect(gainNode(ctx, 1.7))
@@ -1672,9 +1682,9 @@ export function speechVoice(
     "lowpass",
     lerp(
       clear
-        ? 7600
+        ? 6400
         : o.mood === "whisper"
-          ? 6000
+          ? 4600
           : o.mood === "murmur"
             ? 4500
             : o.mood === "low"
@@ -1701,10 +1711,23 @@ export function speechVoice(
       .connect(gainNode(ctx, 0.5))
       .connect(lp);
   } else if (clear) {
-    // a little lift where the consonants live, so the word stays understandable
-    const presence = filterNode(ctx, "peaking", 2600, 0.8);
-    presence.gain.value = 4;
-    src.connect(hp).connect(presence).connect(lp);
+    // a little lift where the consonants live, so the word stays understandable, but lower
+    // and softer than before (+4 dB at 2.6 kHz made it hiss), with the top end shelved down
+    // and some warmth underneath so it sits with the other voices
+    const presence = filterNode(ctx, "peaking", 2200, 0.8);
+    presence.gain.value = 3.5;
+    const tilt = filterNode(ctx, "highshelf", 3200, 0.7);
+    tilt.gain.value = -2.5;
+    const warm = filterNode(ctx, "lowshelf", 260, 0.7);
+    warm.gain.value = 4;
+    src.connect(hp).connect(warm).connect(presence).connect(tilt).connect(lp);
+  } else if (o.mood === "whisper") {
+    // the same EQ treatment: less hiss on top, a little body underneath
+    const tilt = filterNode(ctx, "highshelf", 2800, 0.7);
+    tilt.gain.value = -2.5;
+    const warm = filterNode(ctx, "lowshelf", 260, 0.7);
+    warm.gain.value = 3;
+    src.connect(hp).connect(warm).connect(tilt).connect(lp);
   } else {
     src.connect(hp).connect(lp);
   }
