@@ -1626,8 +1626,10 @@ function buildVacuumVoices(e: Env): void {
   const beat = score.beat;
 
   /* its own small chain: close and dry, a slight room, a tiny ping-pong delay */
-  const input = gainNode(ctx, 0.42 * taper(s.layers.voices));
-  const tone = filterNode(ctx, "lowpass", lerp(10000, 5600, s.darkness), 0.5);
+  // (the top end used to be left open to 10 kHz and the level was higher: the whisper in the
+  // silence sounded like loud white noise, so it is now rolled off earlier and a touch quieter)
+  const input = gainNode(ctx, 0.36 * taper(s.layers.voices));
+  const tone = filterNode(ctx, "lowpass", lerp(6800, 4800, s.darkness), 0.5);
   input.connect(tone).connect(ctx.destination);
 
   const revIn = gainNode(ctx, 1);

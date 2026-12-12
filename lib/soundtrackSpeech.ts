@@ -145,6 +145,9 @@ function runBandpass(
   return y;
 }
 
+/** Share (0..1, as power) of the low and middle bands that is a soft voice, not breath. */
+const VOICED = 0.8;
+
 /**
  * From robot to whisper. eSpeak is a formant synthesizer: even in its whisper voices the vowels
  * are a few sharp, steady resonances, and the loudness moves crisply from sound to sound. That
@@ -165,7 +168,8 @@ export function breathy(
   const rand = noiseGen(seed ^ 0x9e3779b9);
   const BANDS = 22;
   const LO = 170;
-  const HI = Math.min(6400, sampleRate * 0.45);
+  // the top used to reach 6.4 kHz: that is where a noise-only whisper turns into white-noise hiss
+  const HI = Math.min(5600, sampleRate * 0.45);
   // each band a little more than one band-spacing wide, so the bands overlap and blur together
   const spacing = Math.log2(HI / LO) / (BANDS - 1);
   const bw = spacing * 1.25;
@@ -177,6 +181,28 @@ export function breathy(
   const total = new Float32Array(n); // overall loudness, for the breath
   const white = new Float32Array(n);
   for (let i = 0; i < n; i++) white[i] = rand();
+
+  // A soft, low VOICE under the breath. A pure-noise vocoder has no pitch at all, and that is
+  // the "white noise voice": it hissed, and sat apart from the murmuring voices (which all
+  // have a voice in them). So the low and middle bands are also driven by a slow, uneven
+  // buzz of about 85 to 125 Hz, a murmur rather than a hiss. The top bands stay noise, as
+  // the consonants of real murmured speech do.
+  const buzz = new Float32Array(n);
+  {
+    const f0 = 85 + (seed % 41);
+    let phase = 0;
+    let drift = 0;
+    let driftTarget = 0;
+    const driftK = 1 - Math.exp(-1 / (sampleRate * 0.12));
+    const step = Math.max(1, Math.floor(sampleRate * 0.14));
+    for (let i = 0; i < n; i++) {
+      if (i % step === 0) driftTarget = rand() * 0.09; // a slow, uneven bend in the pitch
+      drift += (driftTarget - drift) * driftK;
+      phase += (f0 * (1 + drift)) / sampleRate;
+      phase -= Math.floor(phase);
+      buzz[i] = 2 * phase - 1;
+    }
+  }
 
   for (let b = 0; b < BANDS; b++) {
     const hz = LO * Math.pow(HI / LO, b / (BANDS - 1));
@@ -196,11 +222,27 @@ export function breathy(
     let ss = 0;
     for (let i = 0; i < n; i++) ss += carrier[i] * carrier[i];
     const norm = 1 / Math.sqrt(ss / n + 1e-12);
-    // the synthetic hiss lives up here: ease it off
-    const tilt = hz > 2800 ? Math.pow(2800 / hz, 1.6) : 1;
+    // how much of this band is voice rather than breath: most of it down low, none up high
+    const vw =
+      hz < 2200 ? VOICED : hz < 4200 ? VOICED * (1 - (hz - 2200) / 2000) : 0;
+    let vCarrier: Float32Array | null = null;
+    let vNorm = 0;
+    if (vw > 0.001) {
+      vCarrier = runBandpass(runBandpass(buzz, coef), coef);
+      let vs = 0;
+      for (let i = 0; i < n; i++) vs += vCarrier[i] * vCarrier[i];
+      vNorm = 1 / Math.sqrt(vs / n + 1e-12);
+    }
+    const nGain = Math.sqrt(1 - vw);
+    const vGain = Math.sqrt(vw);
+    // the synthetic hiss lives up here: ease it off (from lower down, and steeper, than before)
+    const tilt = hz > 2600 ? Math.pow(2600 / hz, 1.7) : 1;
     const g = norm * tilt;
     for (let i = 0; i < n; i++) {
-      const v = env[i] * carrier[i] * g;
+      const c = vCarrier
+        ? carrier[i] * nGain + (vCarrier[i] * vNorm * vGain) / norm
+        : carrier[i];
+      const v = env[i] * c * g;
       out[i] += v;
       total[i] += env[i] * env[i] * tilt * tilt;
     }
@@ -221,7 +263,7 @@ export function breathy(
     if (i % Math.max(1, Math.floor(sampleRate * 0.18)) === 0)
       wobTarget = rand();
     wob += (wobTarget - wob) * wobK;
-    out[i] = (out[i] + (air[i] / airRms) * smooth * 0.07) * (1 + 0.14 * wob);
+    out[i] = (out[i] + (air[i] / airRms) * smooth * 0.035) * (1 + 0.14 * wob);
   }
 
   let peak = 0;
@@ -260,6 +302,14 @@ function loadEngine(): Promise<MeSpeak> {
   return engine;
 }
 
+/**
+ * eSpeak's female whisper ("whisperf") is a high, thin hiss: its energy sits around 2.5 kHz
+ * (about a fifth of it above 3 kHz), where the male whisper sits around 650 Hz (1 to 3 % above
+ * 3 kHz). The voice was picked from the word itself, so the same words always came out as that
+ * high white-noise voice. Keep this false so every word uses the lower, rounder male whisper.
+ */
+const USE_FEMALE_WHISPER = false;
+
 /** Clips already made, by word: a second render does not run eSpeak again. */
 const cache = new Map<string, SpeechClip | null>();
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
@@ -283,7 +333,7 @@ export async function loadSpeechClips(
       try {
         const raw = me.speak(text, {
           rawdata: true,
-          variant: h % 2 ? "whisperf" : "whisper",
+          variant: USE_FEMALE_WHISPER && h % 2 ? "whisperf" : "whisper",
           speed: 110 + (h % 30),
           pitch: 25 + ((h >>> 5) % 25),
           wordgap: 4,
