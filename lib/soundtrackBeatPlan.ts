@@ -19,9 +19,10 @@
 //
 // Everything stays on the sixteenth-note grid, so a live player can still lock to it. The
 // crescendo into a peak follows a rule of doubling that is counted back from the hit:
-// quarter notes, then eighths, then sixteenths (and, in a horror build-up, it follows the
-// stages of that build-up instead), getting louder and tuned higher all the way. It is a
-// proper industrial snare of the chosen kit, not a ping of metal.
+// quarter notes, then eighths, then sixteenths, getting louder and tuned higher all the way.
+// In a horror build-up the same rule is squeezed into a SHORT roll (about five seconds)
+// counted back from where the vacuum starts, so the drums arrive late, speed up fast and stop
+// dead into the silence. It is a proper industrial snare of the chosen kit, not a ping of metal.
 //
 // The backbeat is a SNARE at every tier. The old high clank on beat 3 (and on 2 and 4) is
 // gone: whatever a style put there, it is now played by the kit's snare.
@@ -35,7 +36,6 @@ import {
 } from "@/lib/soundtrackMath";
 import { barCount, barsPerChordOf } from "@/lib/soundtrackChords";
 import type { Score } from "@/lib/soundtrackScore";
-import type { BuildupStage } from "@/lib/soundtrackBuildups";
 import type {
   BeatStyle,
   BeatTier,
@@ -459,24 +459,36 @@ function rollSteps(from: number, to: number, g: number): RollStep[] {
   return out.filter((s) => s.pos >= 0);
 }
 
+/** How many beats the drum roll of a horror build-up lasts: about five seconds, 4 to 8 beats. */
+function horrorRollBeats(beat: number): number {
+  return clamp(Math.round(5 / beat), 4, 8);
+}
+
 /**
- * The snares of a crescendo inside a horror build-up: they follow its stages, so the
- * drums follow the pulse of the stage (1, then 2 per beat, never faster than eighths so the
- * roll stays clear and in time). Gaps between waves stay silent.
+ * The drums of a horror build-up: a SHORT roll counted back from `v`, the step where the
+ * vacuum starts. The old roll ran for many beats at one steady speed with a kick on every
+ * beat, which was monotonous. This one is brief and always speeds up: quarter notes, then
+ * eighths, then sixteenths for the last one or two beats, so there is a clear acceleration
+ * and then, at `v`, nothing. `thumpUntil` is where the kick stops (it only taps every second
+ * beat while the roll is slow): the snare roll carries the rest alone.
  */
-function stageSteps(stages: BuildupStage[], stepSec: number): RollStep[] {
-  const out: RollStep[] = [];
-  for (const st of stages) {
-    // never faster than eighths: a roll that keeps doubling is what made the build-ups too much
-    const sub = Math.min(st.subdiv, 2);
-    const first = Math.round(st.t0 / stepSec / 4) * 4;
-    const n = Math.floor(st.beats * sub);
-    for (let k = 0; k < n; k++) {
-      const pos = first + (k * 4) / sub;
-      if (pos >= 0) out.push({ pos, sub });
-    }
-  }
-  return out;
+function horrorRoll(
+  v: number,
+  beats: number,
+): { steps: RollStep[]; from: number; thumpUntil: number } {
+  const q = Math.ceil(beats * 0.5);
+  const e = Math.floor(beats * 0.3);
+  const from = Math.max(0, v - beats * 4);
+  const eighths = from + q * 4;
+  const sixteenths = eighths + e * 4;
+  const steps: RollStep[] = [];
+  for (let pos = from; pos < eighths - 1e-6; pos += 4)
+    steps.push({ pos, sub: 1 });
+  for (let pos = eighths; pos < sixteenths - 1e-6; pos += 2)
+    steps.push({ pos, sub: 2 });
+  for (let pos = sixteenths; pos < v - 1e-6; pos += 1)
+    steps.push({ pos, sub: 4 });
+  return { steps, from, thumpUntil: eighths };
 }
 
 /**
@@ -559,6 +571,37 @@ export function planBeat(
     }
     for (let b = 1; b <= peakBar; b++)
       if (tiers[b] < tiers[b - 1]) tiers[b] = tiers[b - 1];
+
+    // A SHORT drum build-up. A beat that climbs Steady, Driving, Climax over the whole of a
+    // long build-up is monotonous: it chugs along at one weight. So inside the build-up the
+    // beat stays low (Steady) for most of it, lifts to Driving only for the last bars before
+    // the roll, and then the short roll (the bars after `rollBar`) takes over and stops dead
+    // in the vacuum. All the weight is saved for the hit. It still only ever climbs.
+    const bu0 = score.buildups?.find((x) => x.kind === "arrival");
+    if (bu0 && score.arrivals.length > 0) {
+      const g0 = Math.round(bu0.hit / stepSec / 4) * 4;
+      const rollFrom = Math.max(
+        0,
+        g0 - bu0.vacuumBeats * 4 - horrorRollBeats(score.beat) * 4,
+      );
+      const rollBar = Math.floor(rollFrom / 16);
+      // The arc has already climbed and then held a high level for a long time before the
+      // build-up (one long plateau of Driving bars): that plateau is the chugging, so it is
+      // brought down to Steady with the build-up. Walk back to where the plateau began.
+      let lead = Math.max(0, Math.floor(bu0.start / score.bar));
+      while (lead > 0 && tiers[lead - 1] >= 2) lead--;
+      // what came before the plateau is untouched, so the beat still never falls
+      const base = Math.min(1, lead > 0 ? tiers[lead - 1] : 0);
+      for (let b = lead; b < peakBar; b++) {
+        if (b >= rollBar) tiers[b] = 2;
+        else {
+          const cap = Math.max(base, b >= rollBar - 2 ? 2 : 1);
+          tiers[b] = Math.min(tiers[b], cap) as BeatTier;
+        }
+      }
+      for (let b = 1; b <= peakBar; b++)
+        if (tiers[b] < tiers[b - 1]) tiers[b] = tiers[b - 1];
+    }
   }
 
   const sectionAt = (t: number) =>
@@ -629,17 +672,13 @@ export function planBeat(
       }
       const gap = bu ? bu.vacuumBeats * 4 : 2;
       let R = Math.max(a.strength >= 0.7 ? 24 : 12, gap + 4);
-      // In a horror build-up the drums stay out until the last stage that is four beats or
-      // shorter, and follow the stages of the build-up from there on: a short roll, then the
-      // long silence of the vacuum.
-      let stages: BuildupStage[] = [];
-      if (bu) {
-        const takeover =
-          bu.stages.find((st) => st.beats <= 4 && st.layer >= 1) ??
-          bu.stages[bu.stages.length - 1];
-        stages = bu.stages.filter((st) => st.t0 >= takeover.t0 - 1e-6);
-        R = Math.max(R, g - Math.round(takeover.t0 / stepSec / 4) * 4);
-      }
+      // In a horror build-up the drums come in late, for a SHORT roll of about five seconds
+      // that speeds up by exact steps and then stops dead where the vacuum starts. A long roll
+      // at one steady speed was monotonous; a short one that stops has more impact.
+      const horrorBuild = bu
+        ? horrorRoll(g - gap, horrorRollBeats(score.beat))
+        : null;
+      if (horrorBuild) R = g - horrorBuild.from;
       R = Math.min(R, g);
       for (let i = g - R; i <= g; i++) mute[i] = 1;
       const bi = Math.min(nBars - 1, Math.floor(g / 16));
@@ -648,22 +687,39 @@ export function planBeat(
       if (barBefore >= 0 && barBefore !== bi) bars[barBefore].impact = true;
       const mood = moodOf(bi);
       const build = (
-        bu ? stageSteps(stages, stepSec) : rollSteps(g - R, g - gap, g)
-      ).filter((x) => x.pos < g - gap + 1e-6);
+        horrorBuild ? horrorBuild.steps : rollSteps(g - R, g - gap, g)
+      ).filter((x) =>
+        horrorBuild ? x.pos < g - gap - 1e-6 : x.pos < g - gap + 1e-6,
+      );
       const firstPos = build.length ? build[0].pos : g - R;
       const lastPos = build.length ? build[build.length - 1].pos : g;
       build.forEach((st, k) => {
         // f: 0 at the start of the crescendo, 1 at its last hit. It sets how loud the
         // snare is, how far it is tuned up, and how heavy (distorted) it gets.
         const f = (st.pos - firstPos) / Math.max(1, lastPos - firstPos);
+        // a horror roll starts much softer and swells harder, and its very last hit is the
+        // loudest: the slam right before the silence
+        const lastHit = horrorBuild !== null && k === build.length - 1;
         push({
           pos: st.pos,
           voice: "snare",
-          vel: lerp(0.4, 1, Math.pow(f, 0.85)) * mood * rollAccent(st.pos),
+          vel: horrorBuild
+            ? lerp(0.28, 1.1, Math.pow(f, 1.25)) *
+              mood *
+              (lastHit ? 1 : rollAccent(st.pos))
+            : lerp(0.4, 1, Math.pow(f, 0.85)) * mood * rollAccent(st.pos),
           heavy: climax * f,
           pan: 0.12 * (k % 2 ? 1 : -1),
           tune: f,
         });
+        if (lastHit)
+          push({
+            pos: st.pos,
+            voice: "kick",
+            vel: 1 * mood,
+            heavy: climax,
+            pan: 0,
+          });
       });
       // the thump keeps counting the beats through the build, so a player never loses it
       // (but not in the silent gasp between two waves of an abyss build-up)
@@ -672,7 +728,12 @@ export function planBeat(
           const s = Math.round(t / stepSec);
           return pos >= s - 1e-6 && pos < s + 4 - 1e-6;
         });
-      for (let pos = g - R; pos <= g - Math.max(4, gap); pos += 4)
+      // (in a horror roll the kick taps every second beat and stops when the eighths start,
+      // so the snare roll is the only thing that keeps rising)
+      const thumpEnd = horrorBuild
+        ? horrorBuild.thumpUntil - 1e-6
+        : g - Math.max(4, gap);
+      for (let pos = g - R; pos <= thumpEnd; pos += horrorBuild ? 8 : 4)
         if (!gasped(pos))
           push({ pos, voice: "kick", vel: 0.85 * mood, heavy: 0, pan: 0 });
       // the landing

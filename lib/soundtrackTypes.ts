@@ -23,6 +23,9 @@ export const LAYER_IDS = [
   "movers",
   "whispers",
   "voices",
+  "guitarScreech",
+  "guitarMelody",
+  "guitarRiff",
   "air",
 ] as const;
 export type LayerId = (typeof LAYER_IDS)[number];
@@ -125,6 +128,24 @@ export const LAYERS: ReadonlyArray<{
     label: "Murmuring voices",
     blurb:
       "Half-heard talking in the dark: sometimes clear, with an echo, sometimes broken up, distorted and vague. A few clear whispers haunt the silence after the big build-up",
+  },
+  {
+    id: "guitarScreech",
+    label: "Screeching guitars",
+    blurb:
+      "Distorted, feedback-like guitar screeches that swirl from side to side, in the notes of the chosen key. Rare: a few in the whole piece",
+  },
+  {
+    id: "guitarMelody",
+    label: "Haunting guitar melody",
+    blurb:
+      "A slow, singing, lightly overdriven lead that plays the theme in some places only, with long notes and a deep echo",
+  },
+  {
+    id: "guitarRiff",
+    label: "Riff build-up",
+    blurb:
+      "A repeating riff in the chosen key that starts almost silent, gets louder and heavier every bar, explodes on a big peak and is then gone: the guitar stays silent afterwards. Only one or a few in the whole piece. With Horror on it rides the build-up: the vacuum sucks it out and it explodes on the hit",
   },
   {
     id: "air",
