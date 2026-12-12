@@ -1470,10 +1470,18 @@ const buildWhispers: LayerBuilder = (e) => {
   }
 };
 
+/**
+ * How often a vague spoken word (not a clear one) is played as the slowed, detuned DRONE
+ * voice instead: 0 = never, 1 = always. 0.2 is about one in five.
+ */
+const DRONE_CHANCE = 0.2;
+
 /* ---- voices: half-heard talking, sometimes clear with an echo, sometimes broken up ---- */
 const buildVoices: LayerBuilder = (e) => {
   const { ctx, score } = e;
   const rng = e.rng("voices");
+  // its own random stream, so adding the drone voice does not change anything else in a piece
+  const droneRng = e.rng("voices-drone");
   // VAGUE voices: always wet, a long echo and a big reverb, and only a little of the voice dry
   const vague = e.bus("voices", { rev: 1, dly: 0.9, dry: 0.5 });
   // CLEAR voices: mostly dry, so the word can be understood, with the echo turned up so it
@@ -1501,12 +1509,15 @@ const buildVoices: LayerBuilder = (e) => {
     // sometimes the voice says something: a real word, whispered
     if (e.words.length > 0 && rng.chance(e.s.voiceWordMix)) {
       const word = rng.pick(e.words);
-      const mood: SpeechMood = isClear
-        ? "clear"
-        : rng.weighted(vagueMoods, vagueWeights);
-      const repeats = isClear
+      const picked = rng.weighted(vagueMoods, vagueWeights);
+      // sometimes the word is slowed right down and detuned: a spoken drone
+      const drone = !isClear && droneRng.chance(DRONE_CHANCE);
+      const mood: SpeechMood = isClear ? "clear" : drone ? "drone" : picked;
+      const wantRepeats = isClear
         ? rng.weighted([1, 2], [3, 1])
         : rng.weighted([2, 3, 4, 5], [3, 4, 3, 1]);
+      // a drone is long, so it is not repeated as many times
+      const repeats = drone ? Math.min(wantRepeats, 2) : wantRepeats;
       const level = (isClear ? 1.15 : 1.0) * (0.55 + 0.6 * I);
       const rate = isClear ? rng.range(0.93, 1) : rng.range(0.8, 1);
       const pan = flip(isClear ? rng.range(0.15, 0.6) : rng.range(0.2, 0.9));
@@ -1533,7 +1544,7 @@ const buildVoices: LayerBuilder = (e) => {
           rng,
         );
         // vague only: the same word again, a breath later in the other ear
-        if (!isClear && r === 0 && rng.chance(0.45))
+        if (!isClear && r === 0 && rng.chance(0.45) && !drone)
           speechVoice(
             ctx,
             bus,
@@ -1626,9 +1637,10 @@ function buildVacuumVoices(e: Env): void {
   const beat = score.beat;
 
   /* its own small chain: close and dry, a slight room, a tiny ping-pong delay */
-  // (the top end used to be left open to 10 kHz and the level was higher: the whisper in the
-  // silence sounded like loud white noise, so it is now rolled off earlier and a touch quieter)
-  const input = gainNode(ctx, 0.36 * taper(s.layers.voices));
+  // (the top end used to be left open to 10 kHz: the whisper in the silence sounded like white
+  // noise, so it is rolled off earlier. The level is close to what it was: with the hiss gone
+  // it no longer needs to be turned down)
+  const input = gainNode(ctx, 0.4 * taper(s.layers.voices));
   const tone = filterNode(ctx, "lowpass", lerp(6800, 4800, s.darkness), 0.5);
   input.connect(tone).connect(ctx.destination);
 
