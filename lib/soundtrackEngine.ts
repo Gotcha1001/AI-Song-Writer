@@ -1479,9 +1479,10 @@ const buildVoices: LayerBuilder = (e) => {
   // CLEAR voices: mostly dry, so the word can be understood, with the echo turned up so it
   // bounces from ear to ear behind it, and only a moderate reverb
   const clear = e.bus("voices", { rev: 0.4, dly: 1, dry: 1 });
-  // the unclear moods, leaning on the broken ones (crushed and low) more than the soft ones
+  // the unclear moods: mostly plain whispers and murmurs (breath, echo and delay), a fair share
+  // of slightly distorted whispers, and the large low voice now and then
   const vagueMoods: MurmurMood[] = ["whisper", "murmur", "crushed", "low"];
-  const vagueWeights = [1.5, 2, 3, 2.5];
+  const vagueWeights = [3.2, 2.6, 1.6, 1.3];
   const flip = (p: number) => (rng.chance(0.5) ? p : -p);
   let t = rng.range(3, 7);
   while (t < score.duration - 5) {

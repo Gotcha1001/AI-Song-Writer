@@ -4,8 +4,9 @@
 // The browser's own speech engine (speechSynthesis) plays straight to the speakers and cannot be
 // recorded. So the words are made with eSpeak instead (the `mespeak` package: eSpeak compiled to
 // JavaScript), which runs inside the page and hands back the actual audio samples. They are made
-// in eSpeak's WHISPER voices, slowly and low, and then the engine treats them like every other
-// sound: echo, reverb, repeats, crushing and distortion, all rendered into the WAV.
+// in eSpeak's WHISPER voices, slowly and low, and then `breathy()` turns that robotic formant
+// sound into a soft human-like whisper (see below), and the engine treats the result like every
+// other sound: echo, delay, reverb, repeats and a little distortion, all rendered into the WAV.
 //
 // eSpeak is licensed under the GPL. It is loaded only when the voices layer is on, and only in
 // the browser, so it never touches the server or the other pages.
@@ -98,6 +99,139 @@ export function parseWav(
   return null;
 }
 
+/** A small, fast, seeded noise: the same word always gets the same breath. */
+function noiseGen(seed: number): () => number {
+  let x = seed >>> 0 || 1;
+  return () => {
+    x ^= x << 13;
+    x >>>= 0;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    x >>>= 0;
+    return x / 2147483648 - 1;
+  };
+}
+
+/** Band-pass biquad (constant 0 dB peak), as coefficients. */
+function bandpass(sr: number, hz: number, q: number) {
+  const w = (2 * Math.PI * hz) / sr;
+  const alpha = Math.sin(w) / (2 * q);
+  const a0 = 1 + alpha;
+  return {
+    b0: alpha / a0,
+    b2: -alpha / a0,
+    a1: (-2 * Math.cos(w)) / a0,
+    a2: (1 - alpha) / a0,
+  };
+}
+
+function runBandpass(
+  x: Float32Array,
+  c: ReturnType<typeof bandpass>,
+): Float32Array {
+  const y = new Float32Array(x.length);
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = c.b0 * x[i] + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+    x2 = x1;
+    x1 = x[i];
+    y2 = y1;
+    y1 = v;
+    y[i] = v;
+  }
+  return y;
+}
+
+/**
+ * From robot to whisper. eSpeak is a formant synthesizer: even in its whisper voices the vowels
+ * are a few sharp, steady resonances, and the loudness moves crisply from sound to sound. That
+ * is the robotic sound, and no amount of echo changes it. So each word is re-made as a NOISE
+ * VOCODER: the word is split into 22 narrow bands, the loudness of every band is followed
+ * (smoothly, so the crisp edges soften), and that loudness is laid on soft noise of the same
+ * band. The words stay as understandable as a real whisper, the sharp ringing resonances are
+ * smeared into a breath, the harsh top end is eased off, and a little air and a slow, uneven
+ * breathing are added. What comes out has no pitch and no synthetic edge.
+ */
+export function breathy(
+  samples: Float32Array,
+  sampleRate: number,
+  seed: number,
+): Float32Array {
+  const n = samples.length;
+  if (n < 64) return samples;
+  const rand = noiseGen(seed ^ 0x9e3779b9);
+  const BANDS = 22;
+  const LO = 170;
+  const HI = Math.min(6400, sampleRate * 0.45);
+  // each band a little more than one band-spacing wide, so the bands overlap and blur together
+  const spacing = Math.log2(HI / LO) / (BANDS - 1);
+  const bw = spacing * 1.25;
+  const q = 1 / (2 * Math.sinh((Math.LN2 / 2) * bw));
+  const atk = 1 - Math.exp(-1 / (sampleRate * 0.006));
+  const rel = 1 - Math.exp(-1 / (sampleRate * 0.024));
+
+  const out = new Float32Array(n);
+  const total = new Float32Array(n); // overall loudness, for the breath
+  const white = new Float32Array(n);
+  for (let i = 0; i < n; i++) white[i] = rand();
+
+  for (let b = 0; b < BANDS; b++) {
+    const hz = LO * Math.pow(HI / LO, b / (BANDS - 1));
+    const coef = bandpass(sampleRate, hz, q);
+    // how loud this band is, moment by moment: band-pass, square, smooth (quick up, slower down)
+    // two in a row: steep sides, so a loud low band does not leak into the quiet high ones
+    const band = runBandpass(runBandpass(samples, coef), coef);
+    const env = new Float32Array(n);
+    let e2 = 0;
+    for (let i = 0; i < n; i++) {
+      const p = band[i] * band[i];
+      e2 += (p - e2) * (p > e2 ? atk : rel);
+      env[i] = Math.sqrt(e2);
+    }
+    // soft noise of the same band, scaled to unit loudness
+    const carrier = runBandpass(runBandpass(white, coef), coef);
+    let ss = 0;
+    for (let i = 0; i < n; i++) ss += carrier[i] * carrier[i];
+    const norm = 1 / Math.sqrt(ss / n + 1e-12);
+    // the synthetic hiss lives up here: ease it off
+    const tilt = hz > 2800 ? Math.pow(2800 / hz, 1.6) : 1;
+    const g = norm * tilt;
+    for (let i = 0; i < n; i++) {
+      const v = env[i] * carrier[i] * g;
+      out[i] += v;
+      total[i] += env[i] * env[i] * tilt * tilt;
+    }
+  }
+
+  // a breath of air that follows the words, and a slow, uneven breathing in the loudness
+  const air = runBandpass(white, bandpass(sampleRate, 1900, 0.5));
+  let airRms = 0;
+  for (let i = 0; i < n; i++) airRms += air[i] * air[i];
+  airRms = Math.sqrt(airRms / n + 1e-12);
+  let smooth = 0;
+  let wob = 0;
+  let wobTarget = 0;
+  const smoothK = 1 - Math.exp(-1 / (sampleRate * 0.07));
+  const wobK = 1 - Math.exp(-1 / (sampleRate * 0.25));
+  for (let i = 0; i < n; i++) {
+    smooth += (Math.sqrt(total[i]) - smooth) * smoothK;
+    if (i % Math.max(1, Math.floor(sampleRate * 0.18)) === 0)
+      wobTarget = rand();
+    wob += (wobTarget - wob) * wobK;
+    out[i] = (out[i] + (air[i] / airRms) * smooth * 0.07) * (1 + 0.14 * wob);
+  }
+
+  let peak = 0;
+  for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(out[i]));
+  if (peak < 1e-6) return samples;
+  const g = 0.9 / peak;
+  for (let i = 0; i < n; i++) out[i] *= g;
+  return out;
+}
+
 interface MeSpeak {
   loadConfig(cfg: object): void;
   loadVoice(v: object): void;
@@ -156,7 +290,14 @@ export async function loadSpeechClips(
           amplitude: 100,
         });
         const wav = raw ? parseWav(raw) : null;
-        clip = wav ? { text, ...wav } : null;
+        // robot to whisper: the same words, as breath instead of synthetic resonances
+        clip = wav
+          ? {
+              text,
+              samples: breathy(wav.samples, wav.sampleRate, h),
+              sampleRate: wav.sampleRate,
+            }
+          : null;
       } catch {
         clip = null;
       }
