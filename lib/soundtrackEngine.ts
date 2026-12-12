@@ -29,6 +29,12 @@ import {
 import { buildBeat } from "@/lib/soundtrackBeat";
 import { buildHorror } from "@/lib/soundtrackHorror";
 import {
+  inGuitarEpisode,
+  makeRiff,
+  pcInto,
+  planGuitarEpisodes,
+} from "@/lib/soundtrackGuitars";
+import {
   loadSpeechClips,
   parseVoiceWords,
   type SpeechClip,
@@ -70,6 +76,9 @@ import {
   fmBell,
   gainNode,
   ghostVoice,
+  guitarChug,
+  guitarLead,
+  guitarScreech,
   grain,
   hallImpulse,
   noiseBuffer,
@@ -148,6 +157,9 @@ const CAL_DB: Record<LayerId, number> = {
   movers: -22,
   whispers: -25,
   voices: -15,
+  guitarScreech: -23,
+  guitarMelody: -18,
+  guitarRiff: -24,
   air: -16,
 };
 const cal = (id: LayerId) => Math.pow(10, CAL_DB[id] / 20);
@@ -1806,6 +1818,159 @@ const buildAir: LayerBuilder = (e) => {
   noiseBuffer(ctx, "white");
 };
 
+/* ---- guitarRiff: a repeating riff that starts soft, grows, explodes, then nothing ---- */
+const buildGuitarRiff: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("guitarRiff");
+  const bus = e.bus("guitarRiff", { rev: 0.28, dly: 0.1 });
+  const riff = makeRiff(score, rng);
+  const slotDur = score.beat / 2;
+  const tonic = 40 + mod(score.tonicPc - 40, 12);
+  for (const ep of planGuitarEpisodes(score)) {
+    // the same one-bar riff over and over; only its loudness, drive and weight change
+    for (let b = 0; b < ep.bars; b++) {
+      for (let i = 0; i < 8; i++) {
+        const slot = riff[i];
+        if (!slot.on) continue;
+        const p = (b + i / 8) / ep.bars;
+        guitarChug(ctx, bus, {
+          t: ep.start + b * score.bar + i * slotDur,
+          midi: slot.midi,
+          dur: slotDur * (slot.accent ? 1.15 : 0.95),
+          level: (0.05 + 0.95 * Math.pow(p, 1.7)) * rng.range(0.92, 1.08),
+          drive: 0.3 + 0.7 * p,
+          mute: lerp(0.9, 0.2, p) * (slot.accent ? 0.7 : 1),
+          cutoff: lerp(900, 4200, p) * e.bright,
+          octave: p > 0.5,
+          fifth: p > 0.8 && slot.accent,
+          pan: rng.range(-0.15, 0.15),
+        });
+      }
+    }
+    // a feedback squeal climbs an octave over the second half and is cut dead on the hit
+    const swellT = ep.start + ep.bars * score.bar * 0.5;
+    guitarScreech(
+      ctx,
+      bus,
+      {
+        t: swellT,
+        dur: ep.hit - swellT,
+        midi: pcInto(score.tonicPc + 7, 72),
+        level: 0.5,
+        glide: 12,
+        swirl: 0.35 + 0.55 * s.motion,
+        rate: 0.35,
+        drive: 0.8,
+        cut: true,
+      },
+      rng,
+    );
+    // the explosion: a huge power chord, held for a moment and then stopped dead
+    guitarChug(ctx, bus, {
+      t: ep.hit,
+      midi: tonic,
+      dur: 1.7,
+      level: 1.25,
+      drive: 1,
+      mute: 0,
+      cutoff: 5200 * e.bright,
+      octave: true,
+      fifth: true,
+      choke: true,
+      pan: -0.1,
+    });
+    guitarChug(ctx, bus, {
+      t: ep.hit,
+      midi: tonic + 12,
+      dur: 1.7,
+      level: 0.8,
+      drive: 1,
+      mute: 0,
+      cutoff: 6000 * e.bright,
+      fifth: true,
+      choke: true,
+      pan: 0.1,
+    });
+    // ...and then nothing: no other guitar part plays until ep.hushEnd
+  }
+};
+
+/* ---- guitarScreech: distorted feedback screeches that swirl around you ---- */
+const buildGuitarScreech: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("guitarScreech");
+  const bus = e.bus("guitarScreech", { rev: 0.5, dly: 0.3 });
+  // with the riff on, its build-up and the silence after its explosion stay clear
+  const eps = s.layers.guitarRiff >= 0.01 ? planGuitarEpisodes(score) : [];
+  let t = rng.range(8, 20);
+  while (t < score.duration - 6) {
+    const I = score.intensity(t);
+    const dur = rng.range(3.5, 7);
+    if (
+      I < 0.3 ||
+      inGuitarEpisode(eps, t, 1) ||
+      inGuitarEpisode(eps, t + dur, 0)
+    ) {
+      t += rng.range(4, 9);
+      continue;
+    }
+    guitarScreech(
+      ctx,
+      bus,
+      {
+        t,
+        dur,
+        midi: pcInto(rng.pick(e.chordAt(t).pcs), 79),
+        level: 0.5 * (0.5 + 0.7 * I),
+        glide: rng.pick([-3, 2, 5, 7]),
+        swirl: (0.45 + 0.5 * s.motion) * (0.6 + 0.4 * I),
+        rate: rng.range(0.14, 0.45) * (0.7 + 0.6 * s.motion),
+        drive: 0.5 + 0.5 * I,
+      },
+      rng,
+    );
+    // rare: a long, empty stretch between two screeches
+    t += dur + rng.range(26, 55) * (1.3 - 0.6 * I);
+  }
+};
+
+/* ---- guitarMelody: a slow, haunting lead that plays only in some places ---- */
+const buildGuitarMelody: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("guitarMelody");
+  const bus = e.bus("guitarMelody", { rev: 0.75, dly: 0.45 });
+  const eps = s.layers.guitarRiff >= 0.01 ? planGuitarEpisodes(score) : [];
+  // the theme's notes, grouped by the chord they belong to
+  const windows = new Map<number, typeof score.melody>();
+  for (const n of score.melody) {
+    const k = e.chordAt(n.t).index;
+    const list = windows.get(k);
+    if (list) list.push(n);
+    else windows.set(k, [n]);
+  }
+  let playedLast: boolean = false;
+  for (const k of [...windows.keys()].sort((a, b) => a - b)) {
+    const notes = windows.get(k)!;
+    const I = score.intensity(notes[0].t);
+    // only in some places: not in the whisper, not at the roar, and rarely twice running
+    const play: boolean =
+      I >= 0.12 && I <= 0.85 && rng.chance(playedLast ? 0.2 : 0.42);
+    playedLast = play;
+    if (!play) continue;
+    for (const n of notes) {
+      if (inGuitarEpisode(eps, n.t, 1)) continue;
+      guitarLead(ctx, bus, {
+        t: n.t,
+        dur: clamp(n.dur * 1.25, 1.3, 6),
+        midi: n.midi > 84 ? n.midi - 12 : n.midi,
+        vel: clamp(n.vel * 0.9, 0.25, 1),
+        drive: 0.25 + 0.5 * score.intensity(n.t),
+        pan: rng.range(-0.3, 0.3),
+      });
+    }
+  }
+};
+
 const BUILDERS: Record<LayerId, LayerBuilder> = {
   pads: buildPads,
   drone: buildDrone,
@@ -1825,6 +1990,9 @@ const BUILDERS: Record<LayerId, LayerBuilder> = {
   movers: buildMovers,
   whispers: buildWhispers,
   voices: buildVoices,
+  guitarScreech: buildGuitarScreech,
+  guitarMelody: buildGuitarMelody,
+  guitarRiff: buildGuitarRiff,
   air: buildAir,
 };
 

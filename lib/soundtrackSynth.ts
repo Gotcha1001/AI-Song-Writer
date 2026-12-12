@@ -2011,3 +2011,238 @@ export function breathPipe(
   stopAt([lfo], o.t + o.dur + 0.1);
   sum.connect(breath).connect(panNode(ctx, o.pan)).connect(out);
 }
+
+/* --------------------------------- guitars --------------------------------- */
+// Three electric-guitar voices, all from oscillators pushed through a distortion curve and
+// a "cabinet" (a mid bump and a low-pass). Nothing here is a sample.
+
+const guitarCurves = new Map<number, Float32Array<ArrayBuffer>>();
+/** The distortion curve depends only on the drive, so each drive is made once. */
+function guitarCurve(drive: number): Float32Array<ArrayBuffer> {
+  const key = Math.round(drive * 2) / 2;
+  let c = guitarCurves.get(key);
+  if (!c) guitarCurves.set(key, (c = tanhCurve(key)));
+  return c;
+}
+
+export interface GuitarChugOpts {
+  t: number;
+  midi: number;
+  /** Length of the note in seconds (the longest it can ring). */
+  dur: number;
+  level: number;
+  /** 0..1: how hard the amp is pushed. */
+  drive: number;
+  /** 0 = ringing, 1 = tight palm mute (the note dies almost at once). */
+  mute: number;
+  /** Cabinet low-pass, in Hz. */
+  cutoff: number;
+  /** Add the octave above (a fatter, heavier sound). */
+  octave?: boolean;
+  /** Add the fifth (a power chord). */
+  fifth?: boolean;
+  /** Hold the note, then stop it dead instead of letting it die away (the explosion). */
+  choke?: boolean;
+  pan?: number;
+}
+
+/** A heavy distorted guitar note or power chord: the riff and its explosion. */
+export function guitarChug(ctx: Ctx, out: AudioNode, o: GuitarChugOpts): void {
+  const f = midiToHz(o.midi);
+  const mix = gainNode(ctx, 1);
+  const nodes: AudioScheduledSourceNode[] = [];
+  const add = (type: OscillatorType, hz: number, det: number, lv: number) => {
+    const os = oscNode(ctx, type, hz, det);
+    os.connect(gainNode(ctx, lv)).connect(mix);
+    os.start(o.t);
+    nodes.push(os);
+  };
+  add("sawtooth", f, -6, 0.34);
+  add("sawtooth", f, 6, 0.34);
+  add("square", f / 2, 0, 0.22); // the chunk underneath
+  if (o.fifth) {
+    add("sawtooth", f * 1.4983, -5, 0.28);
+    add("sawtooth", f * 1.4983, 5, 0.28);
+  }
+  if (o.octave) add("sawtooth", f * 2, 3, 0.2);
+
+  const hp = filterNode(ctx, "highpass", 75, 0.7);
+  const dist = shaperNode(ctx, guitarCurve(2.5 + 15 * clamp(o.drive, 0, 1)));
+  const mid = filterNode(ctx, "peaking", 1100, 0.9);
+  mid.gain.value = 5;
+  const cab = filterNode(ctx, "lowpass", o.cutoff, 0.8);
+  const ring = Math.max(0.1, o.dur * (o.choke ? 1 : lerp(1.3, 0.55, o.mute)));
+  // the cabinet closes a little as the note dies: that is the "chug"
+  cab.frequency.setValueAtTime(o.cutoff, o.t);
+  cab.frequency.exponentialRampToValueAtTime(
+    Math.max(300, o.cutoff * (0.4 + 0.4 * (1 - o.mute))),
+    o.t + ring,
+  );
+
+  const amp = gainNode(ctx, 0);
+  const peak = Math.max(EPS * 2, o.level);
+  amp.gain.setValueAtTime(0, o.t);
+  amp.gain.linearRampToValueAtTime(peak, o.t + 0.004);
+  if (o.choke) {
+    amp.gain.exponentialRampToValueAtTime(peak * 0.45, o.t + ring);
+    amp.gain.linearRampToValueAtTime(0, o.t + ring + 0.05);
+  } else {
+    amp.gain.exponentialRampToValueAtTime(peak * 0.5, o.t + 0.03);
+    amp.gain.exponentialRampToValueAtTime(EPS, o.t + ring + 0.04);
+  }
+
+  mix.connect(hp).connect(dist).connect(mid).connect(cab).connect(amp);
+  if (o.pan !== undefined) amp.connect(panNode(ctx, o.pan)).connect(out);
+  else amp.connect(out);
+  stopAt(nodes, o.t + ring + 0.15);
+}
+
+export interface GuitarScreechOpts {
+  t: number;
+  dur: number;
+  midi: number;
+  level: number;
+  /** Semitones it climbs into its pitch over the note (negative: it falls into it). */
+  glide: number;
+  /** How far it swirls from side to side and in tone, 0..1. */
+  swirl: number;
+  /** Swirl speed in Hz. */
+  rate: number;
+  /** 0..1: how distorted. */
+  drive: number;
+  /** Swell all the way to the end and be cut dead there (the lead-in to an explosion). */
+  cut?: boolean;
+}
+
+/** A distorted, feedback-like screech that swirls around the stereo field. */
+export function guitarScreech(
+  ctx: Ctx,
+  out: AudioNode,
+  o: GuitarScreechOpts,
+  rng: Rng,
+): void {
+  const f = midiToHz(o.midi);
+  const f0 = f * Math.pow(2, -o.glide / 12);
+  const mix = gainNode(ctx, 1);
+
+  // vibrato that grows, so the note starts steady and ends wild
+  const vib = oscNode(ctx, "sine", 5.4 + rng.range(-0.4, 0.4));
+  const vibDepth = gainNode(ctx, 0);
+  vibDepth.gain.setValueAtTime(0, o.t);
+  vibDepth.gain.linearRampToValueAtTime(34, o.t + Math.min(1.6, o.dur * 0.6));
+  vib.connect(vibDepth);
+  vib.start(o.t);
+  const nodes: AudioScheduledSourceNode[] = [vib];
+
+  const add = (type: OscillatorType, mult: number, det: number, lv: number) => {
+    const os = oscNode(ctx, type, f0 * mult, det);
+    if (o.glide !== 0) {
+      os.frequency.setValueAtTime(f0 * mult, o.t);
+      os.frequency.exponentialRampToValueAtTime(f * mult, o.t + o.dur * 0.6);
+    }
+    vibDepth.connect(os.detune);
+    os.connect(gainNode(ctx, lv)).connect(mix);
+    os.start(o.t);
+    nodes.push(os);
+  };
+  add("triangle", 1, -9, 0.5);
+  add("triangle", 1, 9, 0.5);
+  add("sine", 2, 0, 0.35); // the harmonic that screams
+  add("sine", 3, 0, 0.12);
+
+  const dist = shaperNode(ctx, guitarCurve(4 + 14 * clamp(o.drive, 0, 1)));
+  // a resonance that drifts around the second harmonic: the tonal half of the swirl
+  const res = filterNode(ctx, "peaking", Math.min(f * 2, 9000), 5);
+  res.gain.value = 9;
+  const sweep = oscNode(ctx, "sine", o.rate * 0.8);
+  sweep.connect(gainNode(ctx, f * 0.9 * o.swirl)).connect(res.frequency);
+  sweep.start(o.t);
+  nodes.push(sweep);
+  const hp = filterNode(ctx, "highpass", Math.min(900, f * 0.7), 0.7);
+
+  const amp = gainNode(ctx, 0);
+  let tail: number;
+  if (o.cut) {
+    sweepParam(amp.gain, o.t, o.dur, (x) => o.level * Math.pow(x, 1.6));
+    amp.gain.setValueAtTime(0, o.t + o.dur + 0.01);
+    tail = 0.05;
+  } else {
+    const atk = Math.min(o.dur * 0.45, 1.6);
+    amp.gain.setValueAtTime(0, o.t);
+    amp.gain.linearRampToValueAtTime(o.level, o.t + atk);
+    amp.gain.setValueAtTime(o.level, o.t + o.dur * 0.62);
+    amp.gain.exponentialRampToValueAtTime(EPS, o.t + o.dur + 1.2);
+    tail = 1.3;
+  }
+
+  // the stereo swirl: a slow pan that goes one way or the other
+  const panner = ctx.createStereoPanner();
+  const lfo = oscNode(ctx, "sine", o.rate);
+  lfo
+    .connect(gainNode(ctx, (rng.chance(0.5) ? 1 : -1) * clamp(o.swirl, 0, 1)))
+    .connect(panner.pan);
+  lfo.start(o.t);
+  nodes.push(lfo);
+
+  mix.connect(dist).connect(res).connect(hp).connect(amp).connect(panner);
+  panner.connect(out);
+  stopAt(nodes, o.t + o.dur + tail + 0.1);
+}
+
+export interface GuitarLeadOpts {
+  t: number;
+  dur: number;
+  midi: number;
+  /** 0..1 */
+  vel: number;
+  /** 0..1: how overdriven (low = nearly clean and glassy). */
+  drive: number;
+  pan?: number;
+}
+
+/** A slow, singing, lightly overdriven lead: a volume swell, a scoop up into the note, late vibrato. */
+export function guitarLead(ctx: Ctx, out: AudioNode, o: GuitarLeadOpts): void {
+  const f = midiToHz(o.midi);
+  const rel = 1.1;
+  const hold = Math.max(0.8, o.dur);
+  const mix = gainNode(ctx, 1);
+
+  const vib = oscNode(ctx, "sine", 4.7);
+  const depth = gainNode(ctx, 0);
+  depth.gain.setValueAtTime(0, o.t);
+  depth.gain.setValueAtTime(0, o.t + 0.35);
+  depth.gain.linearRampToValueAtTime(24, o.t + Math.max(1, hold * 0.8));
+  vib.connect(depth);
+  vib.start(o.t);
+  const nodes: AudioScheduledSourceNode[] = [vib];
+
+  const add = (type: OscillatorType, mult: number, det: number, lv: number) => {
+    const os = oscNode(ctx, type, f * mult, det);
+    // it slides up into the note from just below it
+    os.frequency.setValueAtTime(f * mult * Math.pow(2, -0.9 / 12), o.t);
+    os.frequency.exponentialRampToValueAtTime(f * mult, o.t + 0.13);
+    depth.connect(os.detune);
+    os.connect(gainNode(ctx, lv)).connect(mix);
+    os.start(o.t);
+    nodes.push(os);
+  };
+  add("sawtooth", 1, -5, 0.4);
+  add("sawtooth", 1, 5, 0.4);
+  add("triangle", 1, 0, 0.3);
+  add("sine", 2, 0, 0.1 * o.vel);
+
+  const pre = filterNode(ctx, "lowpass", 1800 + 1400 * o.vel, 0.7);
+  const dist = shaperNode(ctx, guitarCurve(2 + 4 * clamp(o.drive, 0, 1)));
+  const cab = filterNode(ctx, "lowpass", 3000, 0.7);
+  const amp = gainNode(ctx, 0);
+  const peak = 0.3 * o.vel;
+  amp.gain.setValueAtTime(0, o.t);
+  amp.gain.linearRampToValueAtTime(peak, o.t + 0.22);
+  amp.gain.linearRampToValueAtTime(peak * 0.85, o.t + hold);
+  amp.gain.exponentialRampToValueAtTime(EPS, o.t + hold + rel);
+
+  mix.connect(pre).connect(dist).connect(cab).connect(amp);
+  if (o.pan !== undefined) amp.connect(panNode(ctx, o.pan)).connect(out);
+  else amp.connect(out);
+  stopAt(nodes, o.t + hold + rel + 0.1);
+}
