@@ -1,15 +1,17 @@
 // app/components/soundtrack/SoundtrackStudio.tsx
-// The "Soundtrack" page: pick a style, shape the arc and the layers, then render
-// a finished audio file (WAV) built entirely from synthesised oscillators and
-// noise. Nothing here uses the song engine, the AI or MIDI: the file is made in
-// your browser, so it costs no credits and the same settings + seed always
-// give the same sound.
+// The "Soundtrack" page: pick a style (or describe an idea and let the AI set the
+// controls), shape the arc and the layers, then render a finished audio file (WAV)
+// built entirely from synthesised oscillators and noise. The song engine and MIDI are
+// not used, and the AI (only in "Describe it") never makes sound: it just chooses
+// settings. The file is made in your browser and the same settings + seed always give
+// the same sound.
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AudioWaveform, Dices, Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { SoundtrackPlayer } from "@/app/components/soundtrack/SoundtrackPlayer";
+import { SoundtrackPromptBox } from "@/app/components/soundtrack/SoundtrackPromptBox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -239,6 +241,8 @@ export function SoundtrackStudio() {
   }, [raw]);
 
   const [presetId, setPresetId] = useState<PresetId | null>(null);
+  /** The settings as they were before the last "Describe it", so it can be undone. */
+  const [undoRaw, setUndoRaw] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState({ f: 0, stage: "" });
   const [error, setError] = useState<string | null>(null);
@@ -255,6 +259,17 @@ export function SoundtrackStudio() {
     setRaw(JSON.stringify({ ...settings, ...patch }));
   const setLayer = (id: LayerId, pct: number) =>
     update({ layers: { ...settings.layers, [id]: pct / 100 } });
+
+  const applyAiSettings = (next: SoundtrackSettings) => {
+    setUndoRaw(raw);
+    setPresetId(null);
+    setRaw(JSON.stringify(next));
+  };
+  const undoAiSettings = () => {
+    if (undoRaw === null) return;
+    setRaw(undoRaw);
+    setUndoRaw(null);
+  };
 
   const applyPreset = (id: PresetId) => {
     setPresetId(id);
@@ -350,6 +365,12 @@ export function SoundtrackStudio() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
+      <SoundtrackPromptBox
+        current={settings}
+        onApply={applyAiSettings}
+        onUndo={undoAiSettings}
+        canUndo={undoRaw !== null}
+      />
       <Field
         label="Start from a style"
         hint={

@@ -22,6 +22,7 @@ import type * as lib_songValidators from "../lib/songValidators.js";
 import type * as lib_stylePrompt from "../lib/stylePrompt.js";
 import type * as lib_syllables from "../lib/syllables.js";
 import type * as songs from "../songs.js";
+import type * as soundtrackAi from "../soundtrackAi.js";
 import type * as user from "../user.js";
 
 import type {
@@ -45,6 +46,7 @@ declare const fullApi: ApiFromModules<{
   "lib/stylePrompt": typeof lib_stylePrompt;
   "lib/syllables": typeof lib_syllables;
   songs: typeof songs;
+  soundtrackAi: typeof soundtrackAi;
   user: typeof user;
 }>;
 
