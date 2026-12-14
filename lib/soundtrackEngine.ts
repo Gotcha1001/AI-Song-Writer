@@ -1955,9 +1955,12 @@ const buildGuitarMelody: LayerBuilder = (e) => {
   const rng = e.rng("guitarMelody");
   const bus = e.bus("guitarMelody", { rev: 0.75, dly: 0.45 });
   const eps = s.layers.guitarRiff >= 0.01 ? planGuitarEpisodes(score) : [];
-  // the theme's notes, grouped by the chord they belong to
+  // With the theme playing, the guitar ANSWERS it (the soft falling notes in the gaps after
+  // each phrase). With no theme in the mix, it plays the theme itself, as it always did.
+  const source = s.layers.motif >= 0.01 ? score.counter : score.melody;
+  // the notes, grouped by the chord they belong to
   const windows = new Map<number, typeof score.melody>();
-  for (const n of score.melody) {
+  for (const n of source) {
     const k = e.chordAt(n.t).index;
     const list = windows.get(k);
     if (list) list.push(n);

@@ -6,18 +6,14 @@
 //     to be, so the whole piece swells and fades together.
 //   - a CHORD PROGRESSION in the chosen key and mode, each chord lasting a few bars
 //   - a THEME: one short phrase per chord, remembered, so it comes back when the
-//     progression repeats (that is what makes it feel like a tune, not noise)
+//     progression repeats (that is what makes it feel like a tune, not noise).
+//     It is written by soundtrackTheme.ts
 //   - ARRIVALS: the moments a rise lands on a peak. Braams, booms and risers use them.
 //
 // Pure and deterministic: same settings + seed = same Score.
-import {
-  clamp,
-  makeRng,
-  mod,
-  smoothstep,
-  type Rng,
-} from "@/lib/soundtrackMath";
+import { clamp, makeRng, mod, smoothstep } from "@/lib/soundtrackMath";
 import { planBuildups, type Buildup } from "@/lib/soundtrackBuildups";
+import { composeTheme } from "@/lib/soundtrackTheme";
 import {
   AUTO_PROGRESSION,
   MODE_SCALES,
@@ -201,6 +197,8 @@ export interface Score {
   chords: ScoreChord[];
   sections: ScoreSection[];
   melody: ScoreNote[];
+  /** Soft answers in the gaps after the phrases of the theme: the guitar plays these. */
+  counter: ScoreNote[];
   arrivals: Arrival[];
   rises: Rise[];
   /** The structured horror build-up (at most one, and none unless the horror setting is on). */
@@ -228,42 +226,6 @@ function makeIntensity(
     return frames[frames.length - 1][1];
   };
 }
-
-/** Rhythm cells for a window of 8 beats: [onset, length] in beats. */
-const CELLS: Array<Array<[number, number]>> = [
-  [
-    [0, 3],
-    [3, 1],
-    [4, 4],
-  ],
-  [
-    [0, 2],
-    [2, 2],
-    [4, 2],
-    [6, 2],
-  ],
-  [
-    [0, 1.5],
-    [1.5, 1.5],
-    [3, 1],
-    [4, 4],
-  ],
-  [
-    [0, 4],
-    [4, 2],
-    [6, 2],
-  ],
-  [
-    [0, 1],
-    [1, 1],
-    [2, 2],
-    [4, 4],
-  ],
-  [
-    [1, 3],
-    [4, 4],
-  ],
-];
 
 const MELODY_LO = 60;
 const MELODY_HI = 86;
@@ -390,15 +352,19 @@ export function buildScore(s: SoundtrackSettings): Score {
   );
 
   /* ---- the theme ---- */
-  const melody = composeMelody(
+  // its own random stream, so the theme never shifts any other random choice
+  const theme = composeTheme({
     chords,
-    scale,
-    s.keyRoot,
+    mode: s.mode,
+    midiOf: (d) => degreeToMidi(d, s.keyRoot, scale),
+    lo: MELODY_LO,
+    hi: MELODY_HI,
     beat,
     barsPerChord,
+    duration: D,
     intensity,
-    rng,
-  );
+    rng: makeRng(`${s.seed}:theme`),
+  });
 
   return {
     duration: D,
@@ -411,7 +377,8 @@ export function buildScore(s: SoundtrackSettings): Score {
     noteNames: spellNotes(s.keyRoot, scale),
     chords,
     sections,
-    melody,
+    melody: theme.melody,
+    counter: theme.counter,
     arrivals,
     rises,
     buildups,
@@ -427,91 +394,4 @@ export function degreeToMidi(
   scale: number[],
 ): number {
   return 48 + tonicPc + 12 * Math.floor(d / 7) + scale[mod(d, 7)];
-}
-
-function composeMelody(
-  chords: ScoreChord[],
-  scale: number[],
-  tonicPc: number,
-  beat: number,
-  barsPerChord: number,
-  intensity: (t: number) => number,
-  rng: Rng,
-): ScoreNote[] {
-  const windowBeats = barsPerChord * 4;
-  const midi = (d: number) => degreeToMidi(d, tonicPc, scale);
-  const degrees: number[] = [];
-  for (let d = -7; d < 30; d++) {
-    const m = midi(d);
-    if (m >= MELODY_LO && m <= MELODY_HI) degrees.push(d);
-  }
-  const centre = degrees[Math.floor(degrees.length * 0.45)];
-
-  interface Phrase {
-    notes: Array<{ at: number; len: number; deg: number }>;
-  }
-  const phrases = new Map<number, Phrase>();
-  let prev = centre;
-
-  const chordToneDegrees = (c: ScoreChord) =>
-    degrees.filter((d) => c.pcs.includes(mod(midi(d), 12)));
-
-  const makePhrase = (c: ScoreChord): Phrase => {
-    const cell = rng.pick(CELLS);
-    const k = windowBeats / 8;
-    const tones = chordToneDegrees(c);
-    const nearest = (target: number) =>
-      [...tones].sort((a, b) => Math.abs(a - target) - Math.abs(b - target));
-    const first = nearest(prev)[rng.chance(0.3) ? 1 : 0] ?? centre;
-    const notes: Phrase["notes"] = [];
-    let cur = first;
-    cell.forEach(([at, len], i) => {
-      if (i === 0) cur = first;
-      else {
-        const step = rng.weighted(
-          [-3, -2, -1, 0, 1, 2, 3],
-          [0.05, 0.16, 0.28, 0.04, 0.26, 0.16, 0.05],
-        );
-        const next = cur + step;
-        cur = degrees.includes(next) ? next : cur - step;
-        if (!degrees.includes(cur)) cur = first;
-      }
-      // the last note settles on a chord tone
-      const last = i === cell.length - 1;
-      const deg = last ? (nearest(cur)[0] ?? cur) : cur;
-      if (last) cur = deg;
-      notes.push({ at: at * k, len: len * k, deg });
-    });
-    prev = cur;
-    return { notes };
-  };
-
-  const out: ScoreNote[] = [];
-  for (const c of chords) {
-    let phrase = phrases.get(c.step);
-    if (!phrase) {
-      phrase = makePhrase(c);
-      phrases.set(c.step, phrase);
-    }
-    const I0 = intensity(c.start);
-    phrase.notes.forEach((n, i) => {
-      let deg = n.deg;
-      // on later rounds the theme sometimes changes its last note: a small variation
-      if (c.round > 0 && i === phrase.notes.length - 1 && rng.chance(0.3)) {
-        const alt = deg + rng.pick([-1, 1]);
-        if (degrees.includes(alt)) deg = alt;
-      }
-      // when the piece is almost silent, play only the first note of the phrase
-      if (I0 < 0.16 && i > 0 && c.round < 1) return;
-      const t = c.start + n.at * beat;
-      const I = intensity(t);
-      out.push({
-        t,
-        dur: n.len * beat,
-        midi: midi(deg),
-        vel: clamp(0.34 + 0.6 * I + rng.range(-0.05, 0.05), 0.2, 1),
-      });
-    });
-  }
-  return out;
 }
