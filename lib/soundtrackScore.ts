@@ -195,6 +195,10 @@ export interface Score {
   /** The twelve pitch classes, spelled the way the mode spells them (A Lydian: D♯, G♯). */
   noteNames: string[];
   chords: ScoreChord[];
+  /** The progression in use (a chosen one, or the one the seed picked for "auto"). */
+  progressionId: string;
+  /** "active": the AI melody is playing. "stale": there is one, but the progression changed. */
+  aiTheme: "none" | "active" | "stale";
   sections: ScoreSection[];
   melody: ScoreNote[];
   /** Soft answers in the gaps after the phrases of the theme: the guitar plays these. */
@@ -352,6 +356,12 @@ export function buildScore(s: SoundtrackSettings): Score {
   );
 
   /* ---- the theme ---- */
+  // an AI melody only fits the progression it was written for
+  const aiTheme: Score["aiTheme"] = !s.aiTheme
+    ? "none"
+    : s.aiTheme.fp === prog.id
+      ? "active"
+      : "stale";
   // its own random stream, so the theme never shifts any other random choice
   const theme = composeTheme({
     chords,
@@ -364,6 +374,7 @@ export function buildScore(s: SoundtrackSettings): Score {
     duration: D,
     intensity,
     rng: makeRng(`${s.seed}:theme`),
+    aiPhrases: aiTheme === "active" ? s.aiTheme?.phrases : undefined,
   });
 
   return {
@@ -377,6 +388,8 @@ export function buildScore(s: SoundtrackSettings): Score {
     noteNames: spellNotes(s.keyRoot, scale),
     chords,
     sections,
+    progressionId: prog.id,
+    aiTheme,
     melody: theme.melody,
     counter: theme.counter,
     arrivals,

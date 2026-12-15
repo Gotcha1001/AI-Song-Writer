@@ -29,7 +29,7 @@
 // Pure and deterministic: the same inputs and the same rng give the same theme.
 import { clamp, mod, type Rng } from "@/lib/soundtrackMath";
 import type { ScoreChord, ScoreNote } from "@/lib/soundtrackScore";
-import type { ModeId } from "@/lib/soundtrackTypes";
+import type { AiNote, ModeId } from "@/lib/soundtrackTypes";
 
 /** Rhythm cell for a window of 8 beats: [onset, length] in beats. */
 type Cell = Array<[number, number]>;
@@ -164,6 +164,12 @@ export interface ThemeInput {
   duration: number;
   intensity: (t: number) => number;
   rng: Rng;
+  /**
+   * A melody written by the AI: one phrase per step of the progression. When it is given,
+   * these notes ARE the theme (the rules below only repair, vary and answer it); when it is
+   * not, the theme is composed by the rules.
+   */
+  aiPhrases?: AiNote[][];
 }
 
 export interface Theme {
@@ -344,6 +350,30 @@ export function composeTheme(a: ThemeInput): Theme {
     return out;
   };
 
+  /* ---- a melody from the AI, placed on the chords ---- */
+  const tonics = degrees.filter((d) => mod(d, 7) === 0);
+  const tonicBase = nearest(tonics, centre);
+  const fold = (d: number) => {
+    let x = d;
+    while (x > degHi) x -= 7;
+    while (x < degLo) x += 7;
+    return x;
+  };
+  const fromAi = (c: ScoreChord, phrase: AiNote[]): PNote[] => {
+    const tones = toneDegs(c);
+    return phrase.map((n, i) => {
+      let deg = fold(tonicBase + n.d);
+      // a long note that fights the chord is moved onto it. Kept as written: the colour
+      // note of the mode, and a last note left hanging on the 2nd or the 5th of the key.
+      const long = n.len * k >= 2;
+      const open = i === phrase.length - 1 && [1, 4].includes(mod(deg, 7));
+      if (long && !tones.includes(deg) && mod(deg, 7) !== colour && !open) {
+        deg = nearest(tones, deg);
+      }
+      return { at: n.at * k, len: n.len * k, deg, susp: false };
+    });
+  };
+
   /* ---- the whole piece ---- */
   const melody: ScoreNote[] = [];
   const counter: ScoreNote[] = [];
@@ -355,7 +385,6 @@ export function composeTheme(a: ThemeInput): Theme {
   let finalIdx = 0;
   for (const c of chords)
     if (c.start <= a.duration - 4 * beat) finalIdx = c.index;
-  const tonics = degrees.filter((d) => mod(d, 7) === 0);
 
   for (const c of chords) {
     if (c.index > finalIdx) break;
@@ -376,6 +405,18 @@ export function composeTheme(a: ThemeInput): Theme {
 
     const role = roleOf(c.step);
     let notes = phrases.get(c.step);
+    const written = a.aiPhrases?.[c.step];
+    if (!notes && written && written.length > 0) {
+      notes = fromAi(c, written);
+      phrases.set(c.step, notes);
+      prev = notes[notes.length - 1].deg;
+    }
+    if (!notes && written) {
+      // the AI left this chord silent: so does the theme
+      phrases.set(c.step, []);
+      continue;
+    }
+    if (notes && notes.length === 0) continue;
     if (!notes) {
       if (!statement) statement = makeStatement();
       const idea = role === "statement" ? statement : derive(statement, role);
