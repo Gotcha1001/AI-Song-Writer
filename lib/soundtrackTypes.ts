@@ -453,6 +453,94 @@ export const BEAT_TIERS: ReadonlyArray<{
   },
 ];
 
+/** One note of an AI-written phrase. Beats are counted on an 8-beat window. */
+export interface AiNote {
+  /** Where the note starts: 0 to 7.75, in quarter beats. */
+  at: number;
+  /** How long it lasts, in beats (at + len never goes past 8). */
+  len: number;
+  /** Scale degree along the mode: 0 = tonic, 1 = 2nd ... 7 = tonic an octave up, -1 = the 7th below. */
+  d: number;
+}
+
+/** A melody written by the AI for one progression: four phrases, one per chord. */
+export interface AiTheme {
+  /** The progression it was written for. If the progression changes, it no longer fits. */
+  fp: string;
+  phrases: AiNote[][];
+  /** One sentence from the AI about what it wrote. */
+  note: string;
+}
+
+export const AI_THEME_PHRASES = 4;
+export const AI_THEME_MAX_NOTES = 9;
+
+/**
+ * Checks a melody (from the AI or from storage) and repairs what can be repaired:
+ * numbers are rounded to quarter beats and clamped, notes are sorted, they never overlap,
+ * and nothing runs past the end of its window. Returns null if what is left is not a tune.
+ */
+export function readAiTheme(raw: unknown, fp?: string): AiTheme | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const theme = typeof r.fp === "string" ? r.fp : fp;
+  if (typeof theme !== "string" || theme.length === 0 || theme.length > 60)
+    return null;
+  if (!Array.isArray(r.phrases) || r.phrases.length < AI_THEME_PHRASES)
+    return null;
+
+  const q = (x: number) => Math.round(x * 4) / 4;
+  const phrases: AiNote[][] = [];
+  for (const ph of r.phrases.slice(0, AI_THEME_PHRASES)) {
+    const list: unknown =
+      typeof ph === "object" && ph !== null && !Array.isArray(ph)
+        ? (ph as Record<string, unknown>).notes
+        : ph;
+    const notes: AiNote[] = [];
+    if (Array.isArray(list)) {
+      for (const n of list) {
+        if (typeof n !== "object" || n === null) continue;
+        const o = n as Record<string, unknown>;
+        if (
+          typeof o.at !== "number" ||
+          typeof o.len !== "number" ||
+          typeof o.d !== "number" ||
+          !Number.isFinite(o.at + o.len + o.d)
+        )
+          continue;
+        const at = clamp(q(o.at), 0, 7.75);
+        notes.push({
+          at,
+          len: clamp(q(o.len), 0.25, 8 - at),
+          d: clamp(Math.round(o.d), -7, 14),
+        });
+      }
+    }
+    notes.sort((a, b) => a.at - b.at);
+    // one voice: a note ends where the next one starts, and two notes never start together
+    const mono: AiNote[] = [];
+    for (const n of notes) {
+      const last = mono[mono.length - 1];
+      if (last && n.at - last.at < 0.25) continue;
+      if (last && last.at + last.len > n.at) last.len = n.at - last.at;
+      mono.push(n);
+    }
+    phrases.push(mono.slice(0, AI_THEME_MAX_NOTES));
+  }
+
+  // it must be a tune: enough notes, in at least three phrases, with some movement
+  const all = phrases.flat();
+  const voiced = phrases.filter((p) => p.length > 0).length;
+  if (all.length < 6 || voiced < 3) return null;
+  if (new Set(all.map((n) => n.d)).size < 3) return null;
+
+  return {
+    fp: theme,
+    phrases,
+    note: typeof r.note === "string" ? r.note.trim().slice(0, 300) : "",
+  };
+}
+
 export interface SoundtrackSettings {
   title: string;
   seed: number;
@@ -472,6 +560,11 @@ export interface SoundtrackSettings {
   pulseStyle: PulseStyle;
   /** Level of every layer, 0 (off) to 1. */
   layers: Record<LayerId, number>;
+  /**
+   * A melody written by the AI, used instead of the built-in theme while it fits the
+   * progression. Optional: without it the engine composes the theme itself.
+   */
+  aiTheme?: AiTheme;
   /** Reverb size and amount, 0..1. */
   space: number;
   /** Tape wobble, saturation and bit-crush, 0..1. */
@@ -1284,5 +1377,6 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     voiceWordMix: num(raw.voiceWordMix, 0, 1, 0.6),
     voiceClarity: num(raw.voiceClarity, 0, 1, 0.35),
     showChords: raw.showChords === true,
+    ...(readAiTheme(raw.aiTheme) ? { aiTheme: readAiTheme(raw.aiTheme)! } : {}),
   };
 }
