@@ -470,6 +470,8 @@ export interface AiTheme {
   phrases: AiNote[][];
   /** One sentence from the AI about what it wrote. */
   note: string;
+  /** What it was asked for (settings + prompt). Changes mean a new melody is due. */
+  key?: string;
 }
 
 export const AI_THEME_PHRASES = 4;
@@ -538,6 +540,7 @@ export function readAiTheme(raw: unknown, fp?: string): AiTheme | null {
     fp: theme,
     phrases,
     note: typeof r.note === "string" ? r.note.trim().slice(0, 300) : "",
+    ...(typeof r.key === "string" ? { key: r.key.slice(0, 40) } : {}),
   };
 }
 

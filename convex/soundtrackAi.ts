@@ -16,7 +16,7 @@ import { callModel, hasAiKey } from "./lib/openrouter";
 const MAX_MOOD = 200;
 const MAX_ATTEMPTS = 3;
 
-const SYSTEM = `You are a film composer writing the main theme of a short, haunting piece. You are given the scale, the four chords and the instrument. You write ONE melody: four phrases, one for each chord, in order.
+const SYSTEM = `You are a film composer writing the main theme of a short, haunting piece. You are given the scale, the four chords, the instrument and how the rest of the song is set up (arc, layers, space, darkness, drum beat, guitar). You write ONE melody: four phrases, one for each chord, in order.
 
 Reply with ONE JSON object and nothing else: no markdown, no code fences.
 
@@ -34,6 +34,12 @@ What makes a haunting melody:
 - Use SILENCE. Every phrase leaves at least 2 beats empty, and the last phrase leaves more. A long held note (4 to 6 beats) is worth more than many short ones.
 - Repeat one note or one rhythm on purpose to make it memorable. Use 2 to 6 notes per phrase.
 - Fit the instrument: a piano or music box can be sparse, delicate and wide. A cello or voice sings long, slow lines. A flute is airy and quiet. A guitar plucks and lets notes ring: simple, lower, with a few repeated notes and long sustained ends.
+- Suit the song around you. Arc: a slow burn needs a theme that can carry a climax (rising line, a clear high point); an elegy is fragile, narrow and falling; unease repeats and stays unresolved. Follow the arc's description for any other shape.
+- Many or loud layers: fewer, longer, clearer notes that sit on top. Few layers: the melody may carry more detail.
+- Much space (reverb): leave wider gaps so notes do not smear. High darkness: stay lower and move in small steps.
+- With a drum beat or pulse: give the tune a definite rhythm that locks to whole and half beats. Without one: let it float freely.
+- With a guitar in the mix: keep the line simple and leave room for it to answer. With horror: tense, sparse, repeated notes.
+- The prompt and the song settings must BOTH be honoured. The settings decide what fits; the prompt decides the character.
 - Let the mood description colour the melody: sad = falling shapes and long notes, eerie = repeated notes and an unresolved end, tender = small steps.
 
 The notes in the example below only show the FORMAT. Do not copy them.
@@ -67,6 +73,8 @@ export const writeMelody = action({
     tempo: v.number(),
     /** Who plays it, in words: "Felt piano: Soft, slightly out of tune". */
     voice: v.string(),
+    /** Arc, layers, space, darkness, beat, guitar ... in plain lines. */
+    context: v.string(),
     chords: v.array(
       v.object({
         step: v.number(),
@@ -93,6 +101,7 @@ export const writeMelody = action({
       args.scale.length > 80 ||
       args.mode.length > 30 ||
       args.voice.length > 160 ||
+      args.context.length > 2000 ||
       args.chords.some(
         (c) => c.name.length > 16 || c.tones.length > 7 || c.tones.length < 2,
       )
@@ -113,6 +122,9 @@ export const writeMelody = action({
       .join("\n");
     const user = `Scale: ${args.scale} (${args.mode}), tempo ${Math.round(args.tempo)} BPM.
 Instrument: ${args.voice}.
+
+The rest of the song:
+${args.context}
 
 The four chords, one per phrase, with the scale degrees that are in each chord:
 ${chordLines}
