@@ -11,6 +11,15 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AudioWaveform, Dices, Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { SoundtrackPlayer } from "@/app/components/soundtrack/SoundtrackPlayer";
+import { useAction } from "convex/react";
+import { ConvexError } from "convex/values";
+import { api } from "@/convex/_generated/api";
+import {
+  acceptAiMelody,
+  briefFor,
+  hasMelodyVoice,
+  melodyKey,
+} from "@/lib/soundtrackAiTheme";
 import { SoundtrackAiMelody } from "@/app/components/soundtrack/SoundtrackAiMelody";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -258,8 +267,64 @@ export function SoundtrackStudio() {
   const setLayer = (id: LayerId, pct: number) =>
     update({ layers: { ...settings.layers, [id]: pct / 100 } });
 
-  const applyAiMelody = (next: SoundtrackSettings) => {
-    setRaw(JSON.stringify(next));
+  const writeMelody = useAction(api.soundtrackAi.writeMelody);
+  const [aiOn, setAiOn] = usePersistentState("soundtrack-ai-on", false);
+  const [aiPrompt, setAiPrompt] = usePersistentState(
+    "soundtrack-ai-prompt",
+    "",
+  );
+  // the AI takes a while: save its melody onto whatever the settings are by then
+  const latest = useRef(settings);
+  useEffect(() => {
+    latest.current = settings;
+  }, [settings]);
+
+  /**
+   * The settings to render, with the melody they need. An AI melody is kept while the
+   * settings and prompt it was written for are unchanged, unless `fresh` asks for another.
+   * Returns null if a requested new melody could not be written.
+   */
+  const withMelody = async (
+    base: SoundtrackSettings,
+    fresh: boolean,
+  ): Promise<SoundtrackSettings | null> => {
+    const plain = { ...base };
+    delete plain.aiTheme;
+    if (!aiOn) return plain;
+    if (!hasMelodyVoice(base)) {
+      toast.info("Turn up the theme or guitar melody layer to hear a melody.");
+      return plain;
+    }
+    const brief = briefFor(base);
+    const key = melodyKey(brief, aiPrompt);
+    if (!fresh && base.aiTheme?.key === key) return base;
+
+    setProgress({ f: 0, stage: "Writing the melody" });
+    try {
+      const res = await writeMelody({
+        mood: aiPrompt,
+        scale: brief.scale,
+        mode: brief.mode,
+        tempo: brief.tempo,
+        voice: brief.voiceLabel,
+        context: brief.context,
+        chords: brief.chords,
+        variation: Math.floor(Math.random() * 1000),
+      });
+      const theme = acceptAiMelody(brief, res.phrases, res.note);
+      if (!theme) throw new Error("unusable melody");
+      const aiTheme = { ...theme, key };
+      setRaw(JSON.stringify({ ...latest.current, aiTheme }));
+      return { ...base, aiTheme };
+    } catch (e) {
+      console.error(e);
+      const why =
+        e instanceof ConvexError && typeof e.data === "string"
+          ? e.data
+          : "The AI could not write a melody just now.";
+      toast.error(fresh ? why : `${why} Using the built-in melody this time.`);
+      return fresh ? null : plain;
+    }
   };
 
   const applyPreset = (id: PresetId) => {
@@ -314,7 +379,7 @@ export function SoundtrackStudio() {
           rendered.used.beatBreath !== settings.beatBreath ||
           rendered.used.beatDirt !== settings.beatDirt)));
 
-  const generate = async (withSeed?: number) => {
+  const generate = async (withSeed?: number, freshMelody = false) => {
     if (busy) return;
     if (typeof OfflineAudioContext === "undefined") {
       setError(
@@ -326,14 +391,16 @@ export function SoundtrackStudio() {
       setError("Turn at least one layer up first.");
       return;
     }
-    const used =
+    const base =
       withSeed === undefined ? settings : { ...settings, seed: withSeed };
     if (withSeed !== undefined) update({ seed: withSeed });
     setBusy(true);
     setError(null);
-    setRendered(null);
     setProgress({ f: 0, stage: "Starting" });
     try {
+      const used = await withMelody(base, freshMelody);
+      if (!used || !mounted.current) return;
+      setRendered(null);
       const r = await renderSoundtrack(used, (f, stage) => {
         if (mounted.current) setProgress({ f, stage });
       });
@@ -356,11 +423,6 @@ export function SoundtrackStudio() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      <SoundtrackAiMelody
-        settings={settings}
-        state={score.aiTheme}
-        onChange={applyAiMelody}
-      />
       <Field
         label="Start from a style"
         hint={
@@ -913,6 +975,20 @@ export function SoundtrackStudio() {
           ))}
         </div>
       </Field>
+
+      <SoundtrackAiMelody
+        enabled={aiOn}
+        onEnabledChange={setAiOn}
+        prompt={aiPrompt}
+        onPromptChange={setAiPrompt}
+        busy={busy}
+        note={rendered?.used.aiTheme?.note}
+        onNewMelody={
+          rendered?.used.aiTheme
+            ? () => void generate(undefined, true)
+            : undefined
+        }
+      />
 
       <div className="space-y-2">
         <Button

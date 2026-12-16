@@ -11,8 +11,12 @@ import { mod } from "@/lib/soundtrackMath";
 import { buildScore } from "@/lib/soundtrackScore";
 import {
   AI_THEME_PHRASES,
+  ARC_OPTIONS,
+  BEAT_STYLES,
   DURATION_MAX,
+  LAYERS,
   MOTIF_VOICES,
+  PULSE_STYLES,
   readAiTheme,
   type AiTheme,
   type SoundtrackSettings,
@@ -37,6 +41,8 @@ export interface MelodyBrief {
   voice: string;
   voiceLabel: string;
   chords: ChordBrief[];
+  /** The rest of the song: arc, layers, space, darkness, beat, guitar ... */
+  context: string;
   /** The progression these phrases are written for. */
   fp: string;
 }
@@ -53,7 +59,54 @@ function voiceOf(s: SoundtrackSettings): { id: string; label: string } {
   };
 }
 
-/** Describes the chosen key, mode and progression for the AI. */
+/** Words, not numbers: a small slider nudge should not call for a new melody. */
+const amount = (n: number) => (n < 0.34 ? "low" : n < 0.67 ? "medium" : "high");
+
+/** How the rest of the song is set up, so that the melody can suit it. */
+function contextOf(s: SoundtrackSettings): string {
+  const arc = ARC_OPTIONS.find((a) => a.id === s.arc);
+  const pulse = PULSE_STYLES.find((p) => p.id === s.pulseStyle);
+  const on = LAYERS.filter((l) => s.layers[l.id] >= 0.01);
+  const guitar = on.filter((l) => /guitar/i.test(l.id));
+  const beat = BEAT_STYLES.find((b) => b.id === s.beatStyle);
+  return [
+    `Arc (shape of the whole piece): ${arc ? `${arc.label}. ${arc.blurb}` : s.arc}`,
+    `Layers playing with the melody (level): ${
+      on.map((l) => `${l.label} (${amount(s.layers[l.id])})`).join(", ") ||
+      "none"
+    }`,
+    `Pulse: ${
+      s.layers.pulse >= 0.01 && pulse
+        ? `${pulse.label}. ${pulse.blurb}`
+        : "none"
+    }`,
+    `Space (reverb): ${amount(s.space)}. Darkness: ${amount(s.darkness)}. Grit: ${amount(s.grit)}. Stereo motion: ${amount(s.motion)}.`,
+    `Drum beat: ${
+      s.beat
+        ? `yes, ${beat ? beat.label : s.beatStyle}, ${amount(s.beatLevel)} level`
+        : "no"
+    }`,
+    `Guitar: ${guitar.map((l) => l.label).join(", ") || "none"}`,
+    `Horror: ${s.horror >= 0.01 ? amount(s.horror) : "none"}`,
+  ].join("\n");
+}
+
+/** A short fingerprint of everything the melody was asked to fit. */
+export function melodyKey(brief: MelodyBrief, mood: string): string {
+  const text = JSON.stringify([brief, mood.replace(/\s+/g, " ").trim()]);
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) {
+    h = (Math.imul(h, 33) ^ text.charCodeAt(i)) >>> 0;
+  }
+  return h.toString(36);
+}
+
+/** True when the theme layer or the guitar melody can actually play a tune. */
+export function hasMelodyVoice(s: SoundtrackSettings): boolean {
+  return s.layers.motif >= 0.01 || s.layers.guitarMelody >= 0.01;
+}
+
+/** Describes the whole song, as chosen, for the AI. */
 export function briefFor(s: SoundtrackSettings): MelodyBrief {
   // a long piece, so that every step of the progression has a chord in it
   const score = buildScore({
@@ -83,6 +136,7 @@ export function briefFor(s: SoundtrackSettings): MelodyBrief {
     voice: voice.id,
     voiceLabel: voice.label,
     chords,
+    context: contextOf(s),
     fp: score.progressionId,
   };
 }
