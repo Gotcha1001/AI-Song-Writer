@@ -63,7 +63,7 @@ function voiceOf(s: SoundtrackSettings): { id: string; label: string } {
 const amount = (n: number) => (n < 0.34 ? "low" : n < 0.67 ? "medium" : "high");
 
 /** How the rest of the song is set up, so that the melody can suit it. */
-function contextOf(s: SoundtrackSettings): string {
+export function contextOf(s: SoundtrackSettings): string {
   const arc = ARC_OPTIONS.find((a) => a.id === s.arc);
   const pulse = PULSE_STYLES.find((p) => p.id === s.pulseStyle);
   const on = LAYERS.filter((l) => s.layers[l.id] >= 0.01);
