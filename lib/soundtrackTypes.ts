@@ -544,6 +544,267 @@ export function readAiTheme(raw: unknown, fp?: string): AiTheme | null {
   };
 }
 
+/* ------------------------------------------------------------------------- */
+/*                         AI beat director (drums by AI)                    */
+/* ------------------------------------------------------------------------- */
+
+/** The drum lanes the AI may write, in the order of the pattern grid. */
+export const AI_BEAT_LANES = [
+  "kick",
+  "snare",
+  "tom",
+  "clank",
+  "tick",
+  "hiss",
+] as const;
+export type AiBeatLane = (typeof AI_BEAT_LANES)[number];
+/** One bar on the sixteenth-note grid: a velocity (0 = silent, 1 = hardest) per step. */
+export type AiPattern = Record<AiBeatLane, number[]>;
+
+/** What a build-up into a peak is made of. */
+export type BuildKind = "roll" | "toms" | "kicks" | "ticks" | "swell";
+export const BUILD_KINDS: ReadonlyArray<{
+  id: BuildKind;
+  label: string;
+  blurb: string;
+}> = [
+  {
+    id: "roll",
+    label: "Snare roll",
+    blurb: "Quarters, eighths, then sixteenths, louder and tuned higher",
+  },
+  {
+    id: "toms",
+    label: "Rising toms",
+    blurb: "Pipe toms that climb in pitch and speed up",
+  },
+  {
+    id: "kicks",
+    label: "Kick ramp",
+    blurb: "Kicks that double in speed, heavy and low",
+  },
+  {
+    id: "ticks",
+    label: "Ticking machine",
+    blurb:
+      "Ticks that speed up like a clock running away, a snare only at the end",
+  },
+  {
+    id: "swell",
+    label: "Steam swell",
+    blurb: "Hissing steam that swells, a snare only at the end",
+  },
+];
+export type BuildRiser = "none" | "hiss" | "tick";
+export type BuildLanding = "full" | "kick" | "crash";
+export const BUILD_BREATHS = [0, 2, 4, 8] as const;
+export const BUILD_AFTERS = [0, 4, 8] as const;
+
+/** How the drums build into ONE peak of the arc, and how they land on it. */
+export interface AiBuildup {
+  kind: BuildKind;
+  /** Length of the build, in beats (4 to 32). */
+  beats: number;
+  /** Steps of held breath (silence) right before the hit: 0, 2, 4 or 8. */
+  breath: number;
+  /** A second, quieter lane that rises together with the build. */
+  riser: BuildRiser;
+  /** What lands on the peak: everything, only a dark thud, or a snare and a crash. */
+  landing: BuildLanding;
+  /** Steps the groove stays out after the hit, so it can ring: 0, 4 or 8. */
+  after: number;
+}
+
+/** What the AI decided for one section of the arc. */
+export interface AiBeatSection {
+  /** Pushes the beat one tier lighter (-1) or heavier (1) for the whole section. */
+  lift: -1 | 0 | 1;
+  /** A crash on the first bar of the section. */
+  crash: boolean;
+}
+
+/**
+ * A drum arrangement written by the AI: the grooves of the four tiers (two bars each),
+ * two fills, what to do in every section of the arc and how to build into every peak.
+ * Everything is on the sixteenth-note grid and is checked and repaired by readAiBeat.
+ */
+export interface AiBeat {
+  /** The arc structure it was written for (see beatFingerprint). A different arc makes it stale. */
+  fp: string;
+  /** Sparse, steady, driving, climax: two bars each (a loop of A then B), or null for the style's own. */
+  grooves: Array<[AiPattern, AiPattern] | null>;
+  /** The last 4 and the last 8 steps of a phrase-end bar. */
+  fills: { short: AiPattern | null; long: AiPattern | null };
+  sections: AiBeatSection[];
+  buildups: AiBuildup[];
+  note: string;
+  /** What it was asked for. A change means a new beat is due. */
+  key?: string;
+}
+
+const emptyAiPattern = (): AiPattern => ({
+  kick: new Array<number>(16).fill(0),
+  snare: new Array<number>(16).fill(0),
+  tom: new Array<number>(16).fill(0),
+  clank: new Array<number>(16).fill(0),
+  tick: new Array<number>(16).fill(0),
+  hiss: new Array<number>(16).fill(0),
+});
+
+/** "9...5..." or [9,0,0,0,5,...] or [0.9, ...] to sixteen velocities. */
+function readLane(raw: unknown): number[] | null {
+  const out = new Array<number>(16).fill(0);
+  if (typeof raw === "string") {
+    for (let i = 0; i < 16 && i < raw.length; i++) {
+      const c = raw[i];
+      out[i] = c >= "1" && c <= "9" ? Number(c) / 9 : 0;
+    }
+    return out;
+  }
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < 16 && i < raw.length; i++) {
+      const v = raw[i];
+      if (typeof v !== "number" || !Number.isFinite(v)) continue;
+      out[i] = v > 1 ? clamp(v / 9, 0, 1) : clamp(v, 0, 1);
+    }
+    return out;
+  }
+  return null;
+}
+
+function readAiPattern(raw: unknown, firstStep = 0): AiPattern | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return null;
+  const r = raw as Record<string, unknown>;
+  const p = emptyAiPattern();
+  let hits = 0;
+  for (const lane of AI_BEAT_LANES) {
+    const v = readLane(r[lane]);
+    if (!v) continue;
+    for (let i = firstStep; i < 16; i++) {
+      p[lane][i] = v[i];
+      if (v[i] > 0) hits++;
+    }
+  }
+  // not a drum bar: nothing at all, or a wall of hits
+  return hits >= 1 && hits <= 60 ? p : null;
+}
+
+const snapTo = (v: number, options: ReadonlyArray<number>, fb: number) =>
+  options.reduce(
+    (best, o) => (Math.abs(o - v) < Math.abs(best - v) ? o : best),
+    options.includes(fb) ? fb : options[0],
+  );
+
+/**
+ * Checks a drum arrangement (from the AI or from storage) and repairs what can be
+ * repaired. Returns null if nothing usable is left. A groove with no kick and no snare, or
+ * an unknown build-up kind, is dropped (the style's own takes over), never trusted.
+ */
+export function readAiBeat(raw: unknown, fp?: string): AiBeat | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return null;
+  const r = raw as Record<string, unknown>;
+  const fingerprint = typeof r.fp === "string" ? r.fp : fp;
+  if (
+    typeof fingerprint !== "string" ||
+    !fingerprint ||
+    fingerprint.length > 80
+  )
+    return null;
+
+  /* grooves: an array of four, or an object keyed sparse/steady/driving/climax */
+  const names = ["sparse", "steady", "driving", "climax"];
+  const rg = r.grooves;
+  const grooves: Array<[AiPattern, AiPattern] | null> = names.map((name, i) => {
+    const g: unknown = Array.isArray(rg)
+      ? rg[i]
+      : typeof rg === "object" && rg !== null
+        ? ((rg as Record<string, unknown>)[name] ??
+          (rg as Record<string, unknown>)[String(i)])
+        : null;
+    if (typeof g !== "object" || g === null) return null;
+    const o = g as Record<string, unknown>;
+    const a = readAiPattern(o.a ?? o.A ?? o);
+    if (!a) return null;
+    const hasBody = a.kick.some((v) => v > 0) || a.snare.some((v) => v > 0);
+    if (!hasBody) return null;
+    const b = readAiPattern(o.b ?? o.B) ?? a;
+    return [a, b];
+  });
+
+  const rf =
+    typeof r.fills === "object" && r.fills !== null
+      ? (r.fills as Record<string, unknown>)
+      : {};
+  const fills = {
+    short: readAiPattern(rf.short, 12),
+    long: readAiPattern(rf.long, 8),
+  };
+
+  const sections: AiBeatSection[] = [];
+  if (Array.isArray(r.sections)) {
+    for (const x of r.sections.slice(0, 12)) {
+      const o =
+        typeof x === "object" && x !== null
+          ? (x as Record<string, unknown>)
+          : {};
+      const lift =
+        typeof o.lift === "number" ? Math.sign(Math.round(o.lift)) : 0;
+      sections.push({
+        lift: (lift < 0 ? -1 : lift > 0 ? 1 : 0) as -1 | 0 | 1,
+        crash: o.crash === true,
+      });
+    }
+  }
+
+  const buildups: AiBuildup[] = [];
+  if (Array.isArray(r.buildups)) {
+    for (const x of r.buildups.slice(0, 8)) {
+      const o =
+        typeof x === "object" && x !== null
+          ? (x as Record<string, unknown>)
+          : {};
+      const kind = BUILD_KINDS.some((k) => k.id === o.kind)
+        ? (o.kind as BuildKind)
+        : "roll";
+      buildups.push({
+        kind,
+        beats: Math.round(
+          clamp(typeof o.beats === "number" ? o.beats : 16, 4, 32),
+        ),
+        breath: snapTo(
+          typeof o.breath === "number" ? o.breath : 2,
+          BUILD_BREATHS,
+          2,
+        ),
+        riser: o.riser === "hiss" || o.riser === "tick" ? o.riser : "none",
+        landing:
+          o.landing === "kick" || o.landing === "crash" ? o.landing : "full",
+        after: snapTo(
+          typeof o.after === "number" ? o.after : 0,
+          BUILD_AFTERS,
+          0,
+        ),
+      });
+    }
+  }
+
+  const grooveCount = grooves.filter(Boolean).length;
+  if (grooveCount < 2 && buildups.length === 0 && !fills.short && !fills.long)
+    return null;
+
+  return {
+    fp: fingerprint,
+    grooves,
+    fills,
+    sections,
+    buildups,
+    note: typeof r.note === "string" ? r.note.trim().slice(0, 300) : "",
+    ...(typeof r.key === "string" ? { key: r.key.slice(0, 40) } : {}),
+  };
+}
+
 export interface SoundtrackSettings {
   title: string;
   seed: number;
@@ -568,6 +829,11 @@ export interface SoundtrackSettings {
    * progression. Optional: without it the engine composes the theme itself.
    */
   aiTheme?: AiTheme;
+  /**
+   * A drum arrangement written by the AI (grooves, fills, section moves and build-ups),
+   * used instead of the style's own while it fits the arc. Optional.
+   */
+  aiBeat?: AiBeat;
   /** Reverb size and amount, 0..1. */
   space: number;
   /** Tape wobble, saturation and bit-crush, 0..1. */
@@ -606,6 +872,12 @@ export interface SoundtrackSettings {
    * the squashed, broken drum-machine sound of industrial rock. 0 = clean.
    */
   beatDirt: number;
+  /**
+   * Human feel of the beat, 0..1: a little swing on the off-sixteenths, tiny timing drift
+   * and velocity variation on the lighter drums. The kick, the crashes and the big hits
+   * stay on the grid. 0 = the exact machine grid (the file is then identical to before).
+   */
+  beatFeel: number;
   /**
    * Horror build-ups, 0..1 (0 = off). Works on top of ANY style: the composition gains
    * ONE structured build-up (a count of beats that halves while the pulse doubles, one new
@@ -694,6 +966,7 @@ export type KeptSettings = Pick<
   | "beatClimax"
   | "beatBreath"
   | "beatDirt"
+  | "beatFeel"
   | "horror"
   | "horrorMode"
   | "voiceWords"
@@ -1303,6 +1576,7 @@ export function settingsFromPreset(
     beatClimax: keep?.beatClimax ?? 0.7,
     beatBreath: keep?.beatBreath ?? 0.4,
     beatDirt: keep?.beatDirt ?? 0,
+    beatFeel: keep?.beatFeel ?? 0,
     voiceWords: keep?.voiceWords ?? "",
     voiceWordMix: keep?.voiceWordMix ?? 0.6,
     voiceClarity: keep?.voiceClarity ?? 0.35,
@@ -1373,6 +1647,7 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     beatClimax: num(raw.beatClimax, 0, 1, d.beatClimax),
     beatBreath: num(raw.beatBreath, 0, 1, d.beatBreath),
     beatDirt: num(raw.beatDirt, 0, 1, d.beatDirt),
+    beatFeel: num(raw.beatFeel, 0, 1, 0),
     horror: num(raw.horror, 0, 1, 0),
     horrorMode: oneOf(raw.horrorMode, HORROR_MODES, d.horrorMode),
     voiceWords:
@@ -1381,5 +1656,6 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     voiceClarity: num(raw.voiceClarity, 0, 1, 0.35),
     showChords: raw.showChords === true,
     ...(readAiTheme(raw.aiTheme) ? { aiTheme: readAiTheme(raw.aiTheme)! } : {}),
+    ...(readAiBeat(raw.aiBeat) ? { aiBeat: readAiBeat(raw.aiBeat)! } : {}),
   };
 }

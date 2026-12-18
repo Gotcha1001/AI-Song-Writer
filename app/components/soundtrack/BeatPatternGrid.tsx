@@ -3,7 +3,8 @@
 // drawn as a sixteen-step grid, with two buttons to HEAR it right now without
 // rendering the soundtrack: one tier on its own, or a nine-bar build through all four
 // tiers into a big hit. The preview uses the same plan and the same drum voices as
-// the soundtrack, so it is a true taste of the beat.
+// the soundtrack, so it is a true taste of the beat. When the AI has written the drums for
+// this piece (Beat by AI), the grid shows ITS grooves and the buttons play them.
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -30,16 +31,24 @@ const LANE_COLORS: Record<string, string> = {
 
 export function BeatPatternGrid({
   settings,
+  useAi = false,
 }: {
   settings: SoundtrackSettings;
+  /** The AI drum arrangement fits the arc and is switched on: show and play it. */
+  useAi?: boolean;
 }) {
   const [tier, setTier] = useState<BeatTier>(1);
   const [playing, setPlaying] = useState<"tier" | "build" | null>(null);
   const handle = useRef<BeatPreviewHandle | null>(null);
 
   const patterns = useMemo(
-    () => tierBars(settings.beatStyle, settings.seed),
-    [settings.beatStyle, settings.seed],
+    () =>
+      tierBars(
+        settings.beatStyle,
+        settings.seed,
+        useAi ? settings.aiBeat?.grooves : undefined,
+      ),
+    [settings.beatStyle, settings.seed, settings.aiBeat, useAi],
   );
   const [barA, barB] = patterns[tier];
   // the second bar differs only where a hit answers once per two bars (it plays every bar when heavy)
@@ -61,7 +70,8 @@ export function BeatPatternGrid({
     stop();
     setPlaying(kind);
     try {
-      handle.current = previewBeat(settings, what, () => {
+      const audition = useAi ? settings : { ...settings, aiBeat: undefined };
+      handle.current = previewBeat(audition, what, () => {
         handle.current = null;
         setPlaying(null);
       });
@@ -139,7 +149,11 @@ export function BeatPatternGrid({
       </div>
       <p className="text-xs text-muted-foreground">
         A quick taste at your tempo and key, with your Dynamics and Climax
-        weight settings. It is not the finished soundtrack.
+        weight settings
+        {useAi
+          ? ", playing the grooves and the first build-up the AI wrote"
+          : ""}
+        . It is not the finished soundtrack.
       </p>
     </div>
   );

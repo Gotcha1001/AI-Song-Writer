@@ -3,8 +3,10 @@
 // a finished audio file (WAV) built entirely from synthesised oscillators and
 // noise. The song engine and MIDI are not used. The file is made in your browser,
 // so it costs no credits and the same settings + seed always give the same sound.
-// The only AI is optional: "Melody by AI" writes the notes of the theme for the key,
-// mode and chords you chose (it changes no setting).
+// The AI is optional and never makes sound: "Melody by AI" writes the notes of the theme
+// for the key, mode and chords you chose, "Beat by AI" writes the drum arrangement (grooves,
+// fills and the build-ups into every peak) for the arc you chose, and "Describe it" sets the
+// controls from an idea. The engine renders everything; every answer is checked first.
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -20,6 +22,8 @@ import {
   hasMelodyVoice,
   melodyKey,
 } from "@/lib/soundtrackAiTheme";
+import { acceptAiBeat, beatBriefFor, beatKey } from "@/lib/soundtrackAiBeat";
+import { SoundtrackPromptBox } from "@/app/components/soundtrack/SoundtrackPromptBox";
 import { SoundtrackAiMelody } from "@/app/components/soundtrack/SoundtrackAiMelody";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -268,7 +272,14 @@ export function SoundtrackStudio() {
     update({ layers: { ...settings.layers, [id]: pct / 100 } });
 
   const writeMelody = useAction(api.soundtrackAi.writeMelody);
+  const writeBeat = useAction(api.soundtrackAi.writeBeat);
   const [aiOn, setAiOn] = usePersistentState("soundtrack-ai-on", false);
+  const [aiBeatOn, setAiBeatOn] = usePersistentState(
+    "soundtrack-ai-beat-on",
+    false,
+  );
+  // "Describe it" replaces many settings at once: keep the old ones for one Undo
+  const [undoRaw, setUndoRaw] = useState<string | null>(null);
   const [aiPrompt, setAiPrompt] = usePersistentState(
     "soundtrack-ai-prompt",
     "",
@@ -327,6 +338,82 @@ export function SoundtrackStudio() {
     }
   };
 
+  /**
+   * The settings to render, with the drum arrangement they need. Like the melody, an AI beat
+   * is kept while everything it was written for is unchanged, unless `fresh` asks for another.
+   * It is written AFTER the melody, so the drums can leave room for it. Returns null if a
+   * requested new beat could not be written.
+   */
+  const withBeat = async (
+    base: SoundtrackSettings,
+    fresh: boolean,
+  ): Promise<SoundtrackSettings | null> => {
+    const plain = { ...base };
+    delete plain.aiBeat;
+    if (!aiBeatOn || !base.beat) return plain;
+    const brief = beatBriefFor(base);
+    const key = beatKey(brief, aiPrompt);
+    if (!fresh && base.aiBeat?.key === key && base.aiBeat.fp === brief.fp)
+      return base;
+
+    setProgress({ f: 0, stage: "Writing the drums" });
+    try {
+      const res = await writeBeat({
+        mood: aiPrompt,
+        tempo: brief.tempo,
+        barSeconds: brief.barSeconds,
+        totalBars: brief.totalBars,
+        arc: brief.arc,
+        styleLabel: brief.styleLabel,
+        styleBlurb: brief.styleBlurb,
+        kitLabel: brief.kitLabel,
+        dynamics: brief.dynamics,
+        climax: brief.climax,
+        sections: brief.sections,
+        peaks: brief.peaks,
+        melodyMap: brief.melodyMap,
+        context: brief.context,
+        horror: brief.horror,
+        variation: Math.floor(Math.random() * 1000),
+      });
+      const beat = acceptAiBeat(brief, res.beat);
+      if (!beat) throw new Error("unusable beat");
+      const aiBeat = { ...beat, key, note: beat.note || res.note };
+      setRaw(
+        JSON.stringify({
+          ...latest.current,
+          ...(base.aiTheme ? { aiTheme: base.aiTheme } : {}),
+          aiBeat,
+        }),
+      );
+      return { ...base, aiBeat };
+    } catch (e) {
+      console.error(e);
+      const why =
+        e instanceof ConvexError && typeof e.data === "string"
+          ? e.data
+          : "The AI could not write a beat just now.";
+      toast.error(
+        fresh ? why : `${why} Using the drum style's own beat this time.`,
+      );
+      return fresh ? null : plain;
+    }
+  };
+
+  /** "Describe it": new settings from an idea, with one Undo. */
+  const applyIdea = (next: SoundtrackSettings) => {
+    setUndoRaw(raw);
+    setPresetId(null);
+    setRendered(null);
+    setRaw(JSON.stringify(next));
+  };
+  const undoIdea = () => {
+    if (undoRaw === null) return;
+    setRaw(undoRaw);
+    setUndoRaw(null);
+    setPresetId(null);
+  };
+
   const applyPreset = (id: PresetId) => {
     setPresetId(id);
     setRaw(
@@ -344,6 +431,7 @@ export function SoundtrackStudio() {
           beatClimax: settings.beatClimax,
           beatBreath: settings.beatBreath,
           beatDirt: settings.beatDirt,
+          beatFeel: settings.beatFeel,
           horror: settings.horror,
           horrorMode: settings.horrorMode,
           voiceWords: settings.voiceWords,
@@ -361,7 +449,11 @@ export function SoundtrackStudio() {
   ).length;
   const preset = PRESETS.find((p) => p.id === presetId);
   // how the beat will follow this arc: cheap to compute, and the same plan the audio uses
-  const beatPlan = settings.beat ? planBeat(score, settings) : null;
+  // the AI drums only count while "Beat by AI" is on, exactly as in the render
+  const beatView: SoundtrackSettings = aiBeatOn
+    ? settings
+    : { ...settings, aiBeat: undefined };
+  const beatPlan = settings.beat ? planBeat(score, beatView) : null;
   const beatStyleLabel = (id: string) =>
     BEAT_STYLES.find((b) => b.id === id)?.label ?? id;
   const beatKitLabel = (id: string) =>
@@ -377,9 +469,14 @@ export function SoundtrackStudio() {
           rendered.used.beatDynamics !== settings.beatDynamics ||
           rendered.used.beatClimax !== settings.beatClimax ||
           rendered.used.beatBreath !== settings.beatBreath ||
-          rendered.used.beatDirt !== settings.beatDirt)));
+          rendered.used.beatDirt !== settings.beatDirt ||
+          rendered.used.beatFeel !== settings.beatFeel)));
 
-  const generate = async (withSeed?: number, freshMelody = false) => {
+  const generate = async (
+    withSeed?: number,
+    freshMelody = false,
+    freshBeat = false,
+  ) => {
     if (busy) return;
     if (typeof OfflineAudioContext === "undefined") {
       setError(
@@ -398,7 +495,9 @@ export function SoundtrackStudio() {
     setError(null);
     setProgress({ f: 0, stage: "Starting" });
     try {
-      const used = await withMelody(base, freshMelody);
+      const melodic = await withMelody(base, freshMelody);
+      if (!melodic || !mounted.current) return;
+      const used = await withBeat(melodic, freshBeat);
       if (!used || !mounted.current) return;
       setRendered(null);
       const r = await renderSoundtrack(used, (f, stage) => {
@@ -423,6 +522,12 @@ export function SoundtrackStudio() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
+      <SoundtrackPromptBox
+        current={settings}
+        onApply={applyIdea}
+        onUndo={undoIdea}
+        canUndo={undoRaw !== null}
+      />
       <Field
         label="Start from a style"
         hint={
@@ -837,7 +942,10 @@ export function SoundtrackStudio() {
                     ))}
                   </div>
                 </div>
-                <BeatPatternGrid settings={settings} />
+                <BeatPatternGrid
+                  settings={beatView}
+                  useAi={beatPlan?.ai ?? false}
+                />
                 <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
                   <SliderRow
                     label="Beat level"
@@ -886,11 +994,27 @@ export function SoundtrackStudio() {
                         : `${Math.round(settings.beatDirt * 100)}%`
                     }
                   />
+                  <SliderRow
+                    label="Feel"
+                    hint="From a machine grid to a human hand: a little swing on the off-sixteenths and tiny drift on the ticks, hiss, toms and ghost notes. The kick, the crashes and the big hits stay exactly on the grid, so you can still lock to it."
+                    value={Math.round(settings.beatFeel * 100)}
+                    onChange={(v) => update({ beatFeel: v / 100 })}
+                    display={
+                      settings.beatFeel < 0.01
+                        ? "machine"
+                        : `${Math.round(settings.beatFeel * 100)}%`
+                    }
+                  />
                 </div>
                 {beatPlan && (
                   <div className="space-y-2">
                     <p className="text-sm font-bold">
                       How the beat follows this arc
+                      {beatPlan.ai && (
+                        <span className="ml-2 rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-xs font-normal text-fuchsia-200">
+                          AI arrangement
+                        </span>
+                      )}
                     </p>
                     <BeatMap plan={beatPlan} duration={score.duration} />
                   </div>
@@ -986,6 +1110,15 @@ export function SoundtrackStudio() {
         onNewMelody={
           rendered?.used.aiTheme
             ? () => void generate(undefined, true)
+            : undefined
+        }
+        beatEnabled={aiBeatOn}
+        onBeatEnabledChange={setAiBeatOn}
+        beatOn={settings.beat}
+        beatNote={rendered?.used.aiBeat?.note}
+        onNewBeat={
+          rendered?.used.aiBeat
+            ? () => void generate(undefined, false, true)
             : undefined
         }
       />

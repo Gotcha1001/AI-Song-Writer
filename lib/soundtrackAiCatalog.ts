@@ -15,6 +15,8 @@ import { randomSeed } from "@/lib/soundtrackMath";
 import { progressionsForMode } from "@/lib/soundtrackProgressions";
 import {
   ARC_OPTIONS,
+  BEAT_KITS,
+  BEAT_STYLES,
   LAYERS,
   LAYER_IDS,
   MODES,
@@ -58,6 +60,14 @@ export function buildCatalog(): string {
   section(
     "PULSE STYLES (id: the driving pattern under the music)",
     PULSE_STYLES.map((p) => `- ${p.id}: ${p.blurb}`),
+  );
+  section(
+    "BEAT STYLES (id: the drum pattern, used only when beat is true)",
+    BEAT_STYLES.map((b) => `- ${b.id}: ${b.label}. ${b.blurb}`),
+  );
+  section(
+    "BEAT KITS (id: how the drums sound, used only when beat is true)",
+    BEAT_KITS.map((k) => `- ${k.id}: ${k.label}. ${k.blurb}`),
   );
   section(
     "LAYERS (id: what it is). Every layer takes a level from 0 (off) to 1",
@@ -109,6 +119,12 @@ const PLAIN_FIELDS = [
   "darkness",
   "motion",
   "durationSec",
+  "beatStyle",
+  "beatKit",
+  "beatLevel",
+  "beatDynamics",
+  "beatClimax",
+  "beatFeel",
 ] as const;
 
 /**
@@ -118,7 +134,9 @@ const PLAIN_FIELDS = [
  * - the layers are taken whole: a layer the AI left out is OFF, because the AI was asked to
  *   list every layer and a leftover level from the previous piece would not fit the idea
  * - horror is off unless the AI asks for it, voice words are the AI's or empty
- * - the beat is only switched on or off when the AI says so
+ * - the beat is only switched on or off when the AI says so (its style, kit, weight and feel
+ *   are only copied when it asks for one)
+ * - a new idea drops the AI melody and the AI drums: they were written for the old piece
  * - a new idea gets a new seed, so it gets a new theme
  */
 export function applyAiSuggestion(
@@ -148,6 +166,9 @@ export function applyAiSuggestion(
   merged.horror = typeof r.horror === "number" ? r.horror : 0;
   merged.voiceWords = typeof r.voiceWords === "string" ? r.voiceWords : "";
   if (typeof r.beat === "boolean") merged.beat = r.beat;
+  // an AI melody and AI drums belong to the piece they were written for
+  delete merged.aiTheme;
+  delete merged.aiBeat;
 
   return normalizeSettings(merged);
 }

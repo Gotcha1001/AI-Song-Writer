@@ -24,6 +24,12 @@
 // counted back from where the vacuum starts, so the drums arrive late, speed up fast and stop
 // dead into the silence. It is a proper industrial snare of the chosen kit, not a ping of metal.
 //
+// THE AI BEAT DIRECTOR (optional, settings.aiBeat): when an AI drum arrangement fits the arc
+// it replaces the style's grooves, fills, section moves and build-ups by the ones the AI
+// wrote (all of it validated by readAiBeat). Without it, or when it is stale, nothing here
+// changes. THE FEEL (settings.beatFeel) adds swing and tiny drift to the lighter drums; at 0
+// the plan is exactly the machine grid.
+//
 // The backbeat is a SNARE at every tier. The old high clank on beat 3 (and on 2 and 4) is
 // gone: whatever a style put there, it is now played by the kit's snare.
 import {
@@ -37,6 +43,8 @@ import {
 import { barCount, barsPerChordOf } from "@/lib/soundtrackChords";
 import type { Score } from "@/lib/soundtrackScore";
 import type {
+  AiBeat,
+  AiPattern,
   BeatStyle,
   BeatTier,
   SoundtrackSettings,
@@ -312,8 +320,55 @@ function styleDef(style: BeatStyle, rng: Rng): StyleDef {
 export function tierBars(
   style: BeatStyle,
   seed: number,
+  grooves?: AiBeat["grooves"],
 ): Record<BeatTier, [Pattern, Pattern]> {
-  return tiersOf(styleDef(style, makeRng(`${seed}:beat`)));
+  return withGrooves(
+    tiersOf(styleDef(style, makeRng(`${seed}:beat`))),
+    grooves,
+  );
+}
+
+const copyPattern = (p: AiPattern): Pattern => ({
+  kick: [...p.kick],
+  snare: [...p.snare],
+  tom: [...p.tom],
+  clank: [...p.clank],
+  tick: [...p.tick],
+  hiss: [...p.hiss],
+});
+
+/** The AI's grooves in place of the style's, tier by tier (a tier it left out keeps the style's). */
+function withGrooves(
+  base: Record<BeatTier, [Pattern, Pattern]>,
+  grooves: AiBeat["grooves"] | undefined,
+): Record<BeatTier, [Pattern, Pattern]> {
+  if (!grooves) return base;
+  const out = { ...base };
+  ([0, 1, 2, 3] as BeatTier[]).forEach((t) => {
+    const g = grooves[t];
+    if (g)
+      out[t] = [
+        clankToSnare(copyPattern(g[0])),
+        clankToSnare(copyPattern(g[1])),
+      ];
+  });
+  return out;
+}
+
+/**
+ * A short code for the STRUCTURE of the arc (its section names and how many peaks are big
+ * enough for a build-up). An AI beat is written for one structure: a different arc, or horror
+ * switching the peaks to one, makes it stale and the style's own beat plays instead.
+ */
+export function beatFingerprint(
+  score: Pick<Score, "sections" | "arrivals">,
+): string {
+  const names = score.sections.map((x) => x.name).join("|");
+  let h = 5381;
+  for (let i = 0; i < names.length; i++)
+    h = (Math.imul(h, 33) ^ names.charCodeAt(i)) >>> 0;
+  const peaks = score.arrivals.filter((a) => a.strength >= 0.45).length;
+  return `${score.sections.length}.${peaks}.${h.toString(36)}`;
 }
 
 /**
@@ -404,6 +459,8 @@ export interface BeatPlan {
   fills: number;
   crashes: number;
   impacts: number;
+  /** True when an AI drum arrangement was used for this plan. */
+  ai: boolean;
 }
 
 export type BeatScoreView = Pick<
@@ -424,7 +481,7 @@ export type BeatScoreView = Pick<
 };
 export type BeatSettingsView = Pick<
   SoundtrackSettings,
-  "seed" | "beatStyle" | "beatDynamics" | "beatClimax"
+  "seed" | "beatStyle" | "beatDynamics" | "beatClimax" | "aiBeat" | "beatFeel"
 >;
 
 /** Tier thresholds on the (dynamics-scaled) relative intensity. */
@@ -513,11 +570,17 @@ const FILL_STEPS: Record<number, number[]> = {
 export function planBeat(
   score: BeatScoreView,
   s: BeatSettingsView,
-  opts?: { forceTier?: BeatTier },
+  opts?: { forceTier?: BeatTier; preview?: boolean },
 ): BeatPlan {
   const rng = makeRng(`${s.seed}:beat`);
   const style = styleDef(s.beatStyle, rng);
-  const patterns = tiersOf(style);
+  // an AI arrangement only fits the arc it was written for (previews audition it anyway)
+  const ai: AiBeat | null =
+    s.aiBeat && (opts?.preview || s.aiBeat.fp === beatFingerprint(score))
+      ? s.aiBeat
+      : null;
+  const patterns = withGrooves(tiersOf(style), ai?.grooves);
+  const feel = clamp(s.beatFeel ?? 0, 0, 1);
   const dyn = clamp(s.beatDynamics, 0, 1);
   const climax = clamp(s.beatClimax, 0, 1);
   const bpc = barsPerChordOf(score);
@@ -553,6 +616,24 @@ export function planBeat(
   for (let b = 1; b < nBars - 1; b++)
     if (tiers[b - 1] === tiers[b + 1] && tiers[b] !== tiers[b - 1])
       tiers[b] = tiers[b - 1];
+  // The AI can make a whole section lighter or heavier (not with horror, which has its own
+  // single build-up, and not in a preview).
+  if (
+    ai &&
+    !opts?.preview &&
+    !score.horrorOn &&
+    opts?.forceTier === undefined &&
+    ai.sections.length > 0
+  ) {
+    score.sections.forEach((sec, i) => {
+      const a = ai.sections[i];
+      if (!a || a.lift === 0) return;
+      const b0 = Math.max(0, Math.round(sec.start / score.bar));
+      const b1 = Math.min(nBars, Math.round(sec.end / score.bar));
+      for (let b = b0; b < b1; b++)
+        tiers[b] = clamp(tiers[b] + a.lift, 0, 3) as BeatTier;
+    });
+  }
   // Horror: one build-up and one gap. Up to the peak the beat only ever climbs, so no bar
   // falls back to a thin, sparse beat in the middle of the build-up (that dip read as a second
   // gap). The only silence left before the peak is the vacuum itself. After the peak the beat
@@ -635,6 +716,7 @@ export function planBeat(
   const withFills = dyn >= 0.15;
 
   /* ---- arrivals: roll, a held breath, then a huge hit on the peak ---- */
+  const peaks = score.arrivals.filter((x) => x.strength >= 0.45);
   if (withDynamics) {
     for (const a of score.arrivals) {
       if (a.strength < 0.45) continue;
@@ -670,8 +752,17 @@ export function planBeat(
         });
         continue;
       }
-      const gap = bu ? bu.vacuumBeats * 4 : 2;
+      // the AI's recipe for this peak (a horror build-up has its own, so it wins)
+      const rc = bu || !ai ? undefined : ai.buildups[peaks.indexOf(a)];
+      const gap = bu
+        ? bu.vacuumBeats * 4
+        : rc
+          ? rc.breath === 0
+            ? 1
+            : rc.breath
+          : 2;
       let R = Math.max(a.strength >= 0.7 ? 24 : 12, gap + 4);
+      if (rc) R = Math.max(rc.beats * 4, gap + 4);
       // In a horror build-up the drums come in late, for a SHORT roll of about five seconds
       // that speeds up by exact steps and then stops dead where the vacuum starts. A long roll
       // at one steady speed was monotonous; a short one that stops has more impact.
@@ -687,7 +778,9 @@ export function planBeat(
       if (barBefore >= 0 && barBefore !== bi) bars[barBefore].impact = true;
       const mood = moodOf(bi);
       const build = (
-        horrorBuild ? horrorBuild.steps : rollSteps(g - R, g - gap, g)
+        horrorBuild
+          ? horrorBuild.steps
+          : rollSteps(g - R, g - gap, rc ? g - gap : g)
       ).filter((x) =>
         horrorBuild ? x.pos < g - gap - 1e-6 : x.pos < g - gap + 1e-6,
       );
@@ -700,6 +793,55 @@ export function planBeat(
         // a horror roll starts much softer and swells harder, and its very last hit is the
         // loudest: the slam right before the silence
         const lastHit = horrorBuild !== null && k === build.length - 1;
+        if (rc) {
+          // a second lane that rises with the build (steam or ticks), from the eighths on
+          if (rc.riser !== "none" && st.sub >= 2)
+            push({
+              pos: st.pos,
+              voice: rc.riser,
+              vel: lerp(0.25, 0.7, f) * mood,
+              heavy: 0,
+              pan: 0.3 * (k % 2 ? 1 : -1),
+            });
+          if (rc.kind !== "roll") {
+            const v =
+              lerp(0.35, 1, Math.pow(f, 0.85)) * mood * rollAccent(st.pos);
+            const pn = 0.2 * (k % 2 ? 1 : -1);
+            if (rc.kind === "toms")
+              push({
+                pos: st.pos,
+                voice: "tom",
+                vel: v,
+                heavy: climax * f,
+                pan: pn,
+                hz: midiToHz(tomBase + Math.round(lerp(0, 19, f))),
+              });
+            else
+              push({
+                pos: st.pos,
+                voice:
+                  rc.kind === "kicks"
+                    ? "kick"
+                    : rc.kind === "ticks"
+                      ? "tick"
+                      : "hiss",
+                vel: rc.kind === "kicks" ? v * 0.9 : v,
+                heavy: rc.kind === "kicks" ? climax * f : 0,
+                pan: rc.kind === "kicks" ? 0 : pn,
+              });
+            // ticks, steam and kicks hand over to a snare for the last beat
+            if (rc.kind !== "toms" && st.pos >= g - gap - 4)
+              push({
+                pos: st.pos,
+                voice: "snare",
+                vel: lerp(0.5, 1, f) * mood * rollAccent(st.pos),
+                heavy: climax * f,
+                pan: 0.12 * (k % 2 ? 1 : -1),
+                tune: f,
+              });
+            return;
+          }
+        }
         push({
           pos: st.pos,
           voice: "snare",
@@ -734,7 +876,7 @@ export function planBeat(
         ? horrorBuild.thumpUntil - 1e-6
         : g - Math.max(4, gap);
       for (let pos = g - R; pos <= thumpEnd; pos += horrorBuild ? 8 : 4)
-        if (!gasped(pos))
+        if (!gasped(pos) && rc?.kind !== "kicks")
           push({ pos, voice: "kick", vel: 0.85 * mood, heavy: 0, pan: 0 });
       // the landing
       const w = 0.7 + 0.3 * a.strength;
@@ -748,30 +890,44 @@ export function planBeat(
           i++
         )
           mute[i] = 1;
-      push({ pos: g, voice: "kick", vel: 1.3 * w, heavy: climax, pan: 0 });
+      const landing = rc?.landing ?? "full";
+      // the groove can stay out for a moment so the hit rings in the space it made
+      if (rc && rc.after > 0)
+        for (let i = g + 1; i <= g + rc.after && i < mute.length; i++)
+          mute[i] = 1;
       push({
         pos: g,
-        voice: "snare",
-        vel: 0.9 * w,
+        voice: "kick",
+        vel: (landing === "crash" ? 0.95 : 1.3) * w,
         heavy: climax,
         pan: 0,
-        tune: 1,
       });
-      push({
-        pos: g,
-        voice: "boom",
-        vel: w * (0.5 + 0.5 * climax),
-        heavy: 1,
-        pan: 0,
-      });
-      push({
-        pos: g,
-        voice: "crash",
-        vel: 0.8 * w,
-        heavy: 1,
-        pan: 0,
-        ring: 2.8,
-      });
+      if (landing !== "kick")
+        push({
+          pos: g,
+          voice: "snare",
+          vel: 0.9 * w,
+          heavy: climax,
+          pan: 0,
+          tune: 1,
+        });
+      if (landing !== "crash")
+        push({
+          pos: g,
+          voice: "boom",
+          vel: w * (0.5 + 0.5 * climax),
+          heavy: 1,
+          pan: 0,
+        });
+      if (landing !== "kick")
+        push({
+          pos: g,
+          voice: "crash",
+          vel: 0.8 * w,
+          heavy: 1,
+          pan: 0,
+          ring: 2.8,
+        });
     }
   }
 
@@ -811,9 +967,20 @@ export function planBeat(
       bars[b].fillLen = len;
     }
   }
+  // sections the AI wants to open with a crash, at any weight
+  const aiCrashBars = new Set<number>();
+  if (ai && !opts?.preview)
+    score.sections.forEach((sec, i) => {
+      if (ai.sections[i]?.crash)
+        aiCrashBars.add(Math.round(sec.start / score.bar));
+    });
   if (withDynamics) {
     for (let b = 1; b < nBars; b++) {
       const t = tiers[b];
+      if (aiCrashBars.has(b)) {
+        bars[b].crash = true;
+        continue;
+      }
       if (t < 2) continue;
       const stepUp = t > tiers[b - 1];
       const climaxPhrase = t === 3 && b % phrase === 0;
@@ -936,8 +1103,35 @@ export function planBeat(
       });
     }
 
-    // the fill: a few hits on the eighth-note grid, never a roll that speeds up
-    if (bar.fill) {
+    // the fill: the AI's own pattern when it wrote one (the "roll" into a heavier tier stays
+    // a roll), else a few hits on the eighth-note grid, never a roll that speeds up
+    const aiFill =
+      ai && bar.fill && bar.fill !== "roll"
+        ? bar.fillLen >= 8
+          ? (ai.fills.long ?? ai.fills.short)
+          : ai.fills.short
+        : null;
+    if (bar.fill && aiFill) {
+      const first = 16 - bar.fillLen;
+      for (let i = first; i < 16; i++)
+        for (const l of LANE_IDS) {
+          const v = aiFill[l][i];
+          if (v <= 0 || mute[t0 + i]) continue;
+          push({
+            pos: t0 + i,
+            voice: l,
+            vel: v * gain,
+            heavy,
+            pan: l === "kick" || l === "snare" ? 0 : 0.25 * (i % 2 ? 1 : -1),
+            hz:
+              l === "clank"
+                ? clankHz
+                : l === "tom"
+                  ? tomHzAt((i - first) / bar.fillLen)
+                  : undefined,
+          });
+        }
+    } else if (bar.fill) {
       const fs = FILL_STEPS[bar.fillLen] ?? [14];
       fs.forEach((st, k) => {
         const f = k / Math.max(1, fs.length - 1);
@@ -996,6 +1190,25 @@ export function planBeat(
     }
   }
 
+  // THE FEEL: swing on the off-sixteenths and a little drift on the lighter drums. The kick,
+  // the crashes, the booms and every build-up hit stay on the grid, so the beat still locks.
+  if (feel > 0.01) {
+    const frng = makeRng(`${s.seed}:beat:feel`);
+    for (const h of hits) {
+      if (h.tune !== undefined) continue;
+      if (
+        h.voice === "kick" ||
+        h.voice === "boom" ||
+        h.voice === "crash" ||
+        h.voice === "bell"
+      )
+        continue;
+      const swing = Number.isInteger(h.pos) && h.pos % 2 === 1 ? 0.3 * feel : 0;
+      h.pos = Math.max(0, h.pos + swing + (frng.next() - 0.5) * 0.12 * feel);
+      h.vel *= 1 + (frng.next() - 0.5) * 0.35 * feel;
+    }
+  }
+
   hits.sort((a, b) => a.pos - b.pos);
   const counts: Record<BeatTier, number> = { 0: 0, 1: 0, 2: 0, 3: 0 };
   for (const bar of bars) counts[bar.tier]++;
@@ -1010,6 +1223,7 @@ export function planBeat(
     impacts:
       score.arrivals.filter((a) => a.strength >= 0.45).length *
       (withDynamics ? 1 : 0),
+    ai: ai !== null,
   };
 }
 
@@ -1070,7 +1284,7 @@ export function previewTier(
   const plan = planBeat(
     sc,
     { ...s, beatDynamics: Math.max(s.beatDynamics, 0.7) },
-    { forceTier: tier },
+    { forceTier: tier, preview: true },
   );
   if (tier >= 2) {
     // show the crash that a step up into this tier would bring
@@ -1107,5 +1321,5 @@ export function previewBuild(
     (b) => I[b],
     6,
   );
-  return { plan: planBeat(sc, s), duration: sc.duration };
+  return { plan: planBeat(sc, s, { preview: true }), duration: sc.duration };
 }
