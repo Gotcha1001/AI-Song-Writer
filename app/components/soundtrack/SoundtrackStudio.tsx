@@ -69,6 +69,8 @@ import {
   normalizeSettings,
   PRESETS,
   PULSE_STYLES,
+  BASS_STYLES,
+  BASS_TONES,
   settingsFromPreset,
   TEMPO_MAX,
   TEMPO_MIN,
@@ -472,6 +474,13 @@ export function SoundtrackStudio() {
           rendered.used.beatDirt !== settings.beatDirt ||
           rendered.used.beatFeel !== settings.beatFeel)));
 
+  // the bass style and tone are part of the rendered file too
+  const bassChanged =
+    rendered !== null &&
+    settings.layers.bassline >= 0.01 &&
+    (rendered.used.bassStyle !== settings.bassStyle ||
+      rendered.used.bassTone !== settings.bassTone);
+
   const generate = async (
     withSeed?: number,
     freshMelody = false,
@@ -809,6 +818,53 @@ export function SoundtrackStudio() {
         </Field>
       </div>
 
+      {settings.layers.bassline >= 0.01 ? (
+        <div className="grid gap-6 sm:grid-cols-2">
+          <Field
+            label="Bass style"
+            hint={
+              settings.bassStyle === "kicklock" && !settings.beat
+                ? "Kick lock follows the drum kicks: switch on the drum beat below, otherwise it plays an eighth pulse."
+                : "Every style grows with the arc: held notes when it is quiet, its full pattern at the peaks. It holds its breath just before a peak and lands heavy on it."
+            }
+          >
+            <div className="grid gap-2">
+              {BASS_STYLES.map((v) => (
+                <Tile
+                  key={v.id}
+                  selected={settings.bassStyle === v.id}
+                  onClick={() => update({ bassStyle: v.id })}
+                >
+                  <span className="block font-bold">{v.label}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {v.blurb}
+                  </span>
+                </Tile>
+              ))}
+            </div>
+          </Field>
+          <Field
+            label="Bass tone"
+            hint="With the drum beat on, the bass ducks a little under each kick so the low end stays clean."
+          >
+            <div className="grid gap-2">
+              {BASS_TONES.map((v) => (
+                <Tile
+                  key={v.id}
+                  selected={settings.bassTone === v.id}
+                  onClick={() => update({ bassTone: v.id })}
+                >
+                  <span className="block font-bold">{v.label}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {v.blurb}
+                  </span>
+                </Tile>
+              ))}
+            </div>
+          </Field>
+        </div>
+      ) : null}
+
       <Field
         label="Layers"
         hint="Everything is built from oscillators and noise. Turn a layer to 0 to remove it; the others do not change."
@@ -1041,6 +1097,12 @@ export function SoundtrackStudio() {
               onCheckedChange={(v) => update({ showChords: v })}
             />
           </div>
+          {bassChanged && (
+            <p className="text-xs text-amber-400">
+              The bassline is part of the file, so create the soundtrack again
+              to hear this change.
+            </p>
+          )}
           {beatChanged && (
             <p className="text-xs text-amber-400">
               The drum beat is part of the file, so create the soundtrack again
