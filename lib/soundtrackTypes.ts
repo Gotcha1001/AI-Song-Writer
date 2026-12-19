@@ -8,6 +8,7 @@ export const LAYER_IDS = [
   "pads",
   "drone",
   "subs",
+  "bassline",
   "pulse",
   "motif",
   "bells",
@@ -50,6 +51,12 @@ export const LAYERS: ReadonlyArray<{
     label: "Pulsing subs",
     blurb:
       "Sub synths that throb in time, beating pairs, plus sub drops and inhales at the big moments",
+  },
+  {
+    id: "bassline",
+    label: "Bassline",
+    blurb:
+      "A played bass (off by default): notes that follow the chords and the arc, with its own style and tone, optionally locked to the drum kicks",
   },
   {
     id: "pulse",
@@ -239,6 +246,92 @@ export const MOTIF_VOICES: ReadonlyArray<{
     id: "voice",
     label: "Ghost voice",
     blurb: "One wordless voice, oo into ah",
+  },
+];
+
+/** How the bassline moves. Every style grows with the arc: held notes when it is quiet, its full pattern at the peaks. */
+export type BassStyle =
+  | "root"
+  | "pulse"
+  | "octave"
+  | "walk"
+  | "gallop"
+  | "syncopated"
+  | "kicklock";
+export const BASS_STYLES: ReadonlyArray<{
+  id: BassStyle;
+  label: string;
+  blurb: string;
+}> = [
+  {
+    id: "root",
+    label: "Held roots",
+    blurb: "Long, patient notes on the root of each chord",
+  },
+  {
+    id: "pulse",
+    label: "Eighth pulse",
+    blurb: "A steady driving eighth-note throb",
+  },
+  {
+    id: "octave",
+    label: "Octave bounce",
+    blurb: "Root and octave jumping, like a sequencer",
+  },
+  {
+    id: "walk",
+    label: "Walking",
+    blurb: "Quarter notes through the chord that lead into the next one",
+  },
+  {
+    id: "gallop",
+    label: "Gallop",
+    blurb: "Eighth and two sixteenths, relentless and martial",
+  },
+  {
+    id: "syncopated",
+    label: "Syncopated",
+    blurb: "Off-beat 3-3-2 groove that leaves room for the kick",
+  },
+  {
+    id: "kicklock",
+    label: "Kick lock",
+    blurb:
+      "Plays exactly where the drum kick hits (needs the drum beat; without it, an eighth pulse)",
+  },
+];
+
+/** The sound of the bassline. */
+export type BassTone = "sub" | "analog" | "grit" | "pluck" | "reese";
+export const BASS_TONES: ReadonlyArray<{
+  id: BassTone;
+  label: string;
+  blurb: string;
+}> = [
+  {
+    id: "sub",
+    label: "Deep sub",
+    blurb: "Pure, round low end that you feel more than hear",
+  },
+  {
+    id: "analog",
+    label: "Analog",
+    blurb: "A warm saw with a filter that snaps open on every note",
+  },
+  {
+    id: "grit",
+    label: "Gritty",
+    blurb: "Driven saw and square, rough and forward",
+  },
+  {
+    id: "pluck",
+    label: "Pluck",
+    blurb: "Short, dry and percussive, like a plucked string",
+  },
+  {
+    id: "reese",
+    label: "Reese",
+    blurb: "Two detuned saws that grind against each other: dark, industrial",
   },
 ];
 
@@ -822,6 +915,10 @@ export interface SoundtrackSettings {
   arc: ArcId;
   motifVoice: MotifVoice;
   pulseStyle: PulseStyle;
+  /** The pattern of the Bassline layer (it plays only when that layer is above 0). */
+  bassStyle: BassStyle;
+  /** The sound of the Bassline layer. */
+  bassTone: BassTone;
   /** Level of every layer, 0 (off) to 1. */
   layers: Record<LayerId, number>;
   /**
@@ -967,6 +1064,8 @@ export type KeptSettings = Pick<
   | "beatBreath"
   | "beatDirt"
   | "beatFeel"
+  | "bassStyle"
+  | "bassTone"
   | "horror"
   | "horrorMode"
   | "voiceWords"
@@ -1577,6 +1676,8 @@ export function settingsFromPreset(
     beatBreath: keep?.beatBreath ?? 0.4,
     beatDirt: keep?.beatDirt ?? 0,
     beatFeel: keep?.beatFeel ?? 0,
+    bassStyle: keep?.bassStyle ?? "pulse",
+    bassTone: keep?.bassTone ?? "analog",
     voiceWords: keep?.voiceWords ?? "",
     voiceWordMix: keep?.voiceWordMix ?? 0.6,
     voiceClarity: keep?.voiceClarity ?? 0.35,
@@ -1632,6 +1733,8 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     arc: oneOf(raw.arc, ARC_OPTIONS, d.arc),
     motifVoice: oneOf(raw.motifVoice, MOTIF_VOICES, d.motifVoice),
     pulseStyle: oneOf(raw.pulseStyle, PULSE_STYLES, d.pulseStyle),
+    bassStyle: oneOf(raw.bassStyle, BASS_STYLES, "pulse"),
+    bassTone: oneOf(raw.bassTone, BASS_TONES, "analog"),
     layers: lay,
     space: num(raw.space, 0, 1, d.space),
     grit: num(raw.grit, 0, 1, d.grit),

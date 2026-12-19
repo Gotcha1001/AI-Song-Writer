@@ -15,6 +15,8 @@ import { randomSeed } from "@/lib/soundtrackMath";
 import { progressionsForMode } from "@/lib/soundtrackProgressions";
 import {
   ARC_OPTIONS,
+  BASS_STYLES,
+  BASS_TONES,
   BEAT_KITS,
   BEAT_STYLES,
   LAYERS,
@@ -60,6 +62,14 @@ export function buildCatalog(): string {
   section(
     "PULSE STYLES (id: the driving pattern under the music)",
     PULSE_STYLES.map((p) => `- ${p.id}: ${p.blurb}`),
+  );
+  section(
+    "BASS STYLES (id: the pattern of the bassline layer, used only when its level is above 0)",
+    BASS_STYLES.map((b) => `- ${b.id}: ${b.label}. ${b.blurb}`),
+  );
+  section(
+    "BASS TONES (id: the sound of the bassline layer)",
+    BASS_TONES.map((b) => `- ${b.id}: ${b.label}. ${b.blurb}`),
   );
   section(
     "BEAT STYLES (id: the drum pattern, used only when beat is true)",
@@ -119,6 +129,8 @@ const PLAIN_FIELDS = [
   "darkness",
   "motion",
   "durationSec",
+  "bassStyle",
+  "bassTone",
   "beatStyle",
   "beatKit",
   "beatLevel",

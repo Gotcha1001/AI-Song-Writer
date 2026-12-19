@@ -27,6 +27,8 @@ import {
   type Rng,
 } from "@/lib/soundtrackMath";
 import { buildBeat } from "@/lib/soundtrackBeat";
+import { planBeat } from "@/lib/soundtrackBeatPlan";
+import { planBass } from "@/lib/soundtrackBassPlan";
 import { buildHorror } from "@/lib/soundtrackHorror";
 import {
   inGuitarEpisode,
@@ -47,6 +49,7 @@ import {
 } from "@/lib/soundtrackScore";
 import {
   TAIL_SECONDS,
+  type BassTone,
   type LayerId,
   type MotifVoice,
   type SoundtrackSettings,
@@ -142,6 +145,7 @@ const CAL_DB: Record<LayerId, number> = {
   pads: -9,
   drone: -27,
   subs: -20,
+  bassline: -22,
   pulse: -15,
   motif: -22,
   bells: -18,
@@ -1989,10 +1993,200 @@ const buildGuitarMelody: LayerBuilder = (e) => {
   }
 };
 
+/* ---- bassline: a played, monophonic bass (planned by lib/soundtrackBassPlan.ts) ---- */
+
+interface BassVoice {
+  /** oscillators: wave, octave multiplier, detune in cents, level */
+  osc: ReadonlyArray<readonly [OscillatorType, number, number, number]>;
+  /** filter: resting cutoff, how far every note opens it, how fast it closes, resonance */
+  f0: number;
+  fAmt: number;
+  fDecay: number;
+  q: number;
+  /** envelope: attack, sustain (0 = a pluck that dies away), decay time constant */
+  atk: number;
+  sus: number;
+  dec: number;
+  /** how hard it is pushed into the waveshaper */
+  drive: number;
+  /** level trim in dB, measured from solo renders so every tone sits at the same loudness */
+  trim: number;
+}
+const BASS_VOICES: Record<BassTone, BassVoice> = {
+  sub: {
+    osc: [
+      ["sine", 1, 0, 0.95],
+      ["triangle", 1, 0, 0.18],
+    ],
+    f0: 420,
+    fAmt: 0,
+    fDecay: 0.1,
+    q: 0.5,
+    atk: 0.012,
+    sus: 0.95,
+    dec: 0.2,
+    drive: 1.1,
+    trim: -3,
+  },
+  analog: {
+    osc: [
+      ["sawtooth", 1, -7, 0.42],
+      ["sawtooth", 1, 7, 0.38],
+      ["sine", 0.5, 0, 0.55],
+    ],
+    f0: 150,
+    fAmt: 950,
+    fDecay: 0.16,
+    q: 3.2,
+    atk: 0.006,
+    sus: 0.72,
+    dec: 0.25,
+    drive: 1.6,
+    trim: 0,
+  },
+  grit: {
+    osc: [
+      ["sawtooth", 1, 0, 0.5],
+      ["square", 1, 6, 0.28],
+      ["sine", 0.5, 0, 0.5],
+    ],
+    f0: 210,
+    fAmt: 1500,
+    fDecay: 0.12,
+    q: 2.2,
+    atk: 0.005,
+    sus: 0.8,
+    dec: 0.2,
+    drive: 4.5,
+    trim: -2.5,
+  },
+  pluck: {
+    osc: [
+      ["triangle", 1, 0, 0.7],
+      ["sawtooth", 1, 0, 0.28],
+      ["sine", 0.5, 0, 0.4],
+    ],
+    f0: 130,
+    fAmt: 1900,
+    fDecay: 0.07,
+    q: 1.4,
+    atk: 0.003,
+    sus: 0,
+    dec: 0.13,
+    drive: 1.4,
+    trim: 5,
+  },
+  reese: {
+    osc: [
+      ["sawtooth", 1, -15, 0.46],
+      ["sawtooth", 1, 15, 0.46],
+      ["sine", 0.5, 0, 0.5],
+    ],
+    f0: 240,
+    fAmt: 520,
+    fDecay: 0.5,
+    q: 1.3,
+    atk: 0.01,
+    sus: 0.9,
+    dec: 0.4,
+    drive: 2.4,
+    trim: -2,
+  },
+};
+
+const buildBassline: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const T = total(e);
+  const voice = BASS_VOICES[s.bassTone];
+  const bus = e.bus("bassline", { rev: 0.02, dly: 0 });
+
+  // the drum kicks (the AI beat's too): "kick lock" plays on them, every other style ducks
+  // a little under them so the low end stays clean
+  const plan = s.beat ? planBeat(score, s) : null;
+  const kicks = plan
+    ? plan.hits
+        .filter((h) => h.voice === "kick" && h.vel >= 0.4)
+        .map((h) => h.pos * plan.stepSec)
+    : [];
+  const notes = planBass(score, { seed: s.seed, style: s.bassStyle, kicks });
+  if (notes.length === 0) return;
+
+  // the signal path: oscillators, the filter that every note snaps open, the drive, the
+  // amplitude envelope, the kick duck, a level that follows the arc, the bus
+  const lvl = gainNode(ctx, 0);
+  sweepParam(
+    lvl.gain,
+    0,
+    T,
+    (x) => 0.55 + 0.45 * Math.pow(score.intensity(x * T), 0.9),
+    512,
+  );
+  lvl.connect(bus);
+  const trim = gainNode(ctx, Math.pow(10, voice.trim / 20));
+  trim.connect(lvl);
+  const duck = gainNode(ctx, 1);
+  duck.connect(trim);
+  const amp = gainNode(ctx, 0);
+  amp.connect(duck);
+  const drive = shaperNode(
+    ctx,
+    tanhCurve(
+      voice.drive + (s.bassTone === "grit" ? 2.5 * s.grit : 0.8 * s.grit),
+    ),
+  );
+  drive.connect(amp);
+  const filt = filterNode(ctx, "lowpass", voice.f0, voice.q);
+  filt.connect(drive);
+  const bright = e.bright;
+
+  const first = midiToHz(notes[0].midi);
+  const oscs = voice.osc.map(([type, mult, det, lv]) => {
+    const o = oscNode(ctx, type, first * mult, det);
+    o.connect(gainNode(ctx, lv)).connect(filt);
+    o.start(0);
+    return { o, mult };
+  });
+
+  for (const n of notes) {
+    const hz = midiToHz(n.midi);
+    for (const { o, mult } of oscs) {
+      if (n.slide) o.frequency.setTargetAtTime(hz * mult, n.t, 0.03);
+      else o.frequency.setValueAtTime(hz * mult, n.t);
+    }
+    const end = n.t + n.dur;
+    const peak = n.vel * 0.9;
+    // the amplitude: approach the peak (no clicks, whatever the note before left behind)
+    amp.gain.setTargetAtTime(peak, n.t, voice.atk / 2.5);
+    if (n.t + 0.015 < end)
+      amp.gain.setTargetAtTime(
+        peak * voice.sus,
+        n.t + voice.atk * 2,
+        voice.dec,
+      );
+    amp.gain.setTargetAtTime(0, end, 0.035);
+    // the filter: snaps open on the note and closes again
+    filt.frequency.setTargetAtTime(
+      voice.f0 + voice.fAmt * bright * (0.4 + 0.6 * n.vel),
+      n.t,
+      0.004,
+    );
+    if (n.t + 0.015 < end)
+      filt.frequency.setTargetAtTime(voice.f0, n.t + 0.012, voice.fDecay);
+  }
+
+  if (plan && s.bassStyle !== "kicklock") {
+    for (const k of kicks) {
+      duck.gain.setTargetAtTime(0.55, k, 0.004);
+      duck.gain.setTargetAtTime(1, k + 0.025, 0.07);
+    }
+  }
+};
+
 const BUILDERS: Record<LayerId, LayerBuilder> = {
   pads: buildPads,
   drone: buildDrone,
   subs: buildSubs,
+  bassline: buildBassline,
   pulse: buildPulse,
   motif: buildMotif,
   bells: buildBells,
