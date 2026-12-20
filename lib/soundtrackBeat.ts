@@ -19,8 +19,9 @@
 //     still go through the main mix, which is what makes it eerie);
 //   - it is dull and sits behind the music: a press thump, a clank of metal, a ticking
 //     machine, all low-passed and washed in reverb and a dotted echo;
-//   - every chord change is marked: the thump is stronger and a low metal bell rings
-//     on the first bar of each chord, and the last bar before a change has a pickup.
+//   - every chord change is marked: the thump is stronger and the machine BREATHES (an
+//     inhale that swells into the first bar of each chord and a long exhale that falls
+//     away), and the last bar before a change has a pickup.
 //
 // And it is dynamic: sparse in the quiet parts, heavier as the music builds, and at the
 // climax it gets double-time kicks, a distorted snare, sub weight and crashes.
@@ -37,7 +38,6 @@ import {
 import { kitVoices, snareVariation } from "@/lib/soundtrackKits";
 import type { Score } from "@/lib/soundtrackScore";
 import {
-  clank,
   crushCurve,
   filterNode,
   gainNode,
@@ -198,6 +198,81 @@ function crashMetal(
     os.start(o.t);
     os.stop(o.t + o.ring + 0.05);
   }
+}
+
+/**
+ * A breath: an inhale that swells up into the moment `t`, a short pause, then a long exhale
+ * that falls away. It is white noise through three moving, narrow bands (the formants of a
+ * mouth: they open on the inhale and close on the exhale) plus a thin layer of air on top,
+ * so it sounds like a big, slow breath and not like a wind. `pitch` (about 0.9 to 1.1) moves
+ * the bands a little, so no two breaths are the same. The inhale only plays if there is room
+ * for it before `from` (the very start of the file has none).
+ */
+const BREATH_TRIM = 1.2;
+export function breathGasp(
+  ctx: Ctx,
+  out: AudioNode,
+  o: {
+    t: number;
+    vel: number;
+    ring: number;
+    pitch: number;
+    pan: number;
+    /** One beat in seconds: the inhale lasts up to two of them. */
+    beatSec: number;
+    /** The earliest the sound may start. */
+    from: number;
+  },
+  rng: Rng,
+): void {
+  const FLOOR = 0.0003;
+  const peak = o.vel * BREATH_TRIM;
+  const inh = Math.min(o.beatSec * 1.8, o.t - o.from);
+  const hasIn = inh > 0.25;
+  const start = hasIn ? o.t - inh : o.t;
+  const exh = Math.max(0.6, o.ring);
+  const amp = gainNode(ctx, 0);
+  amp
+    .connect(filterNode(ctx, "lowpass", 7000, 0.5))
+    .connect(panNode(ctx, o.pan))
+    .connect(out);
+  const src = noiseSource(ctx, "white", start, o.t - start + exh + 0.1, rng);
+  const pre = filterNode(ctx, "highpass", 260, 0.6);
+  src.connect(pre);
+  const band = (hz: number, q: number, level: number) => {
+    const f = filterNode(ctx, "bandpass", hz, q);
+    pre.connect(f).connect(gainNode(ctx, level)).connect(amp);
+    // the mouth opens on the inhale and closes on the exhale
+    if (hasIn) {
+      f.frequency.setValueAtTime(hz * 0.75, start);
+      f.frequency.linearRampToValueAtTime(hz * 1.2, o.t - 0.05);
+    }
+    f.frequency.setValueAtTime(hz * 1.15, o.t);
+    f.frequency.exponentialRampToValueAtTime(hz * 0.62, o.t + exh);
+  };
+  band(700 * o.pitch, 1.3, 1);
+  band(1650 * o.pitch, 1.8, 0.6);
+  band(2900 * o.pitch, 2.2, 0.3);
+  pre
+    .connect(filterNode(ctx, "highpass", 5200, 0.6))
+    .connect(gainNode(ctx, 0.1))
+    .connect(amp);
+
+  if (hasIn) {
+    // the inhale: slow at first, fastest at the end
+    const n = 64;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++)
+      curve[i] = 0.75 * peak * Math.pow(i / (n - 1), 2.2);
+    amp.gain.setValueAtTime(0, start);
+    amp.gain.setValueCurveAtTime(curve, start, inh - 0.05);
+    // the turn-around: almost silent for a moment
+    amp.gain.linearRampToValueAtTime(0.06 * peak, o.t + 0.02);
+  } else {
+    amp.gain.setValueAtTime(0, o.t);
+  }
+  amp.gain.linearRampToValueAtTime(peak, o.t + 0.14);
+  amp.gain.exponentialRampToValueAtTime(FLOOR, o.t + exh);
 }
 
 /** A sub drop under the biggest hits: you feel it more than you hear it. */
@@ -409,7 +484,7 @@ function renderHits(
   const hissBus = bus(0.5, 0.4, 0, 0.35);
   const crashBus = bus(1, 0.45, 0, 0.4);
   const boomBus = bus(0.1, 0);
-  const ringBus = bus(1, 0.3);
+  const breathBus = bus(0.9, 0.3, 0, 0.1);
   // a very gritty beat also gets its ticks bit-crushed
   let tickOut: AudioNode = tickBus;
   if (o.grit > 0.55) {
@@ -476,14 +551,21 @@ function renderHits(
       case "boom":
         subBoom(ctx, boomBus, t, h.vel);
         break;
-      case "bell":
-        clank(ctx, ringBus, {
-          t,
-          hz: h.hz ?? 110,
-          level: h.vel,
-          pan: 0,
-          ring: h.ring ?? 2,
-        });
+      case "breath":
+        breathGasp(
+          ctx,
+          breathBus,
+          {
+            t,
+            vel: h.vel,
+            ring: h.ring ?? 2.4,
+            pitch: h.hz ?? 1,
+            pan: 0,
+            beatSec: o.stepSec * 4,
+            from: o.offset,
+          },
+          rng,
+        );
         break;
     }
   }

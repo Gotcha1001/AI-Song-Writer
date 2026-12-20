@@ -467,7 +467,8 @@ export const BEAT_KITS: ReadonlyArray<{
   {
     id: "gated",
     label: "Gated Slab",
-    blurb: "Huge 80s-style gated snare: a fat crack that is cut off dead",
+    blurb:
+      "80s-style gated snare: a bright crack on a short body, held, then cut off dead",
   },
   {
     id: "machine",
@@ -479,7 +480,7 @@ export const BEAT_KITS: ReadonlyArray<{
     id: "scrap",
     label: "Scrapyard",
     blurb:
-      "Bit-crushed, distorted and trashy, with debris rattling after each hit",
+      "Bit-crushed, distorted and trashy: a tight, dry crack with a little debris after each hit",
   },
   {
     id: "anvil",
