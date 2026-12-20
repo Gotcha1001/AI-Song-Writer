@@ -413,7 +413,7 @@ function tiersOf(d: StyleDef): Record<BeatTier, [Pattern, Pattern]> {
 /*                                    the plan                               */
 /* ------------------------------------------------------------------------- */
 
-export type BeatVoice = BeatLane | "crash" | "boom" | "bell";
+export type BeatVoice = BeatLane | "crash" | "boom" | "breath";
 
 export interface BeatHit {
   /** Position in sixteenth-note steps from the start (may be fractional in rolls). */
@@ -1170,8 +1170,10 @@ export function planBeat(
       });
     }
 
-    // on every chord change, a low metal bell rings the new root: you hear where the harmony moves
-    // (but not inside a vacuum, unless it is the hit itself that changes the chord)
+    // on every chord change the machine BREATHES: an inhale that swells into the downbeat and a
+    // long exhale that falls away, so you feel where the harmony moves (but not inside a
+    // vacuum, unless it is the hit itself that changes the chord). `hz` is the pitch of the
+    // breath as a multiplier (0.9 to 1.1), a little different for every chord.
     const inVacuum =
       mute[t0] === 1 &&
       !hits.some((h) => h.voice === "boom" && Math.round(h.pos) === t0);
@@ -1180,12 +1182,12 @@ export function planBeat(
         score.chords[Math.min(Math.floor(b / bpc), score.chords.length - 1)];
       push({
         pos: t0,
-        voice: "bell",
-        vel: 0.3 * moodOf(b),
+        voice: "breath",
+        vel: 0.7 * moodOf(b),
         heavy: 0,
         pan: 0,
-        hz: midiToHz(48 + mod(chord.rootPc - 48, 12)),
-        ring: Math.min(2.6, score.bar * bpc * 0.7 + 0.6),
+        hz: 0.9 + 0.2 * ((chord.index * 0.381966) % 1),
+        ring: Math.min(3.4, score.bar * bpc * 0.55 + 0.9),
       });
     }
   }
@@ -1200,7 +1202,7 @@ export function planBeat(
         h.voice === "kick" ||
         h.voice === "boom" ||
         h.voice === "crash" ||
-        h.voice === "bell"
+        h.voice === "breath"
       )
         continue;
       const swing = Number.isInteger(h.pos) && h.pos % 2 === 1 ? 0.3 * feel : 0;
