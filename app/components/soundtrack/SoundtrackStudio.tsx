@@ -71,6 +71,7 @@ import {
   PULSE_STYLES,
   BASS_STYLES,
   BASS_TONES,
+  GUITAR_STYLES,
   settingsFromPreset,
   TEMPO_MAX,
   TEMPO_MIN,
@@ -477,9 +478,11 @@ export function SoundtrackStudio() {
   // the bass style and tone are part of the rendered file too
   const bassChanged =
     rendered !== null &&
-    settings.layers.bassline >= 0.01 &&
-    (rendered.used.bassStyle !== settings.bassStyle ||
-      rendered.used.bassTone !== settings.bassTone);
+    ((settings.layers.bassline >= 0.01 &&
+      (rendered.used.bassStyle !== settings.bassStyle ||
+        rendered.used.bassTone !== settings.bassTone)) ||
+      (settings.layers.guitarDrive >= 0.01 &&
+        rendered.used.guitarStyle !== settings.guitarStyle));
 
   const generate = async (
     withSeed?: number,
@@ -818,6 +821,26 @@ export function SoundtrackStudio() {
         </Field>
       </div>
 
+      {settings.layers.guitarDrive >= 0.01 ? (
+        <Field
+          label="Guitar style"
+          hint="The Driving guitar enters as soft, muted chugs and gets louder, wider and more distorted with the arc. It builds into every peak and explodes on it. Pair it with the Riff build-up layer and that layer owns its own build-up."
+        >
+          <div className="grid gap-2 sm:grid-cols-3">
+            {GUITAR_STYLES.map((v) => (
+              <Tile
+                key={v.id}
+                selected={settings.guitarStyle === v.id}
+                onClick={() => update({ guitarStyle: v.id })}
+              >
+                <span className="block font-bold">{v.label}</span>
+                <span className="text-xs text-muted-foreground">{v.blurb}</span>
+              </Tile>
+            ))}
+          </div>
+        </Field>
+      ) : null}
+
       {settings.layers.bassline >= 0.01 ? (
         <div className="grid gap-6 sm:grid-cols-2">
           <Field
@@ -1099,8 +1122,8 @@ export function SoundtrackStudio() {
           </div>
           {bassChanged && (
             <p className="text-xs text-amber-400">
-              The bassline is part of the file, so create the soundtrack again
-              to hear this change.
+              The bass and guitar styles are part of the file, so create the
+              soundtrack again to hear this change.
             </p>
           )}
           {beatChanged && (

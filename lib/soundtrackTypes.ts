@@ -27,6 +27,7 @@ export const LAYER_IDS = [
   "guitarScreech",
   "guitarMelody",
   "guitarRiff",
+  "guitarDrive",
   "air",
 ] as const;
 export type LayerId = (typeof LAYER_IDS)[number];
@@ -155,6 +156,12 @@ export const LAYERS: ReadonlyArray<{
       "A repeating riff in the chosen key that starts almost silent, gets louder and heavier every bar, explodes on a big peak and is then gone: the guitar stays silent afterwards. Only one or a few in the whole piece. With Horror on it rides the build-up: the vacuum sucks it out and it explodes on the hit",
   },
   {
+    id: "guitarDrive",
+    label: "Driving guitar",
+    blurb:
+      "A distorted rhythm guitar that is really there (off by default): palm-muted chugs and grungy power chords that get louder, wider and heavier with the arc, build into every peak and explode on it. Pick the style below, from grunge to chaos",
+  },
+  {
     id: "air",
     label: "Air & texture",
     blurb: "Wind, rumble, tape hiss and crackle",
@@ -246,6 +253,33 @@ export const MOTIF_VOICES: ReadonlyArray<{
     id: "voice",
     label: "Ghost voice",
     blurb: "One wordless voice, oo into ah",
+  },
+];
+
+/** What the Driving guitar layer plays. All of them follow the arc: soft and muted when it is quiet, open and huge at the climax. */
+export type GuitarStyle = "grunge" | "driving" | "chaos";
+export const GUITAR_STYLES: ReadonlyArray<{
+  id: GuitarStyle;
+  label: string;
+  blurb: string;
+}> = [
+  {
+    id: "grunge",
+    label: "Grunge power chords",
+    blurb:
+      "Big, loose, open power chords with muted chugs between them, wider and louder towards the peaks",
+  },
+  {
+    id: "driving",
+    label: "Driving chug",
+    blurb:
+      "A tight, relentless palm-muted eighth-note drive that opens up on the accents, with a gallop at the loudest",
+  },
+  {
+    id: "chaos",
+    label: "Chaos",
+    blurb:
+      "The driving chug plus dissonant tremolo bursts, stabs and dive-bomb screeches that get denser the closer it gets to the climax",
   },
 ];
 
@@ -916,6 +950,8 @@ export interface SoundtrackSettings {
   arc: ArcId;
   motifVoice: MotifVoice;
   pulseStyle: PulseStyle;
+  /** What the Driving guitar layer plays (it plays only when that layer is above 0). */
+  guitarStyle: GuitarStyle;
   /** The pattern of the Bassline layer (it plays only when that layer is above 0). */
   bassStyle: BassStyle;
   /** The sound of the Bassline layer. */
@@ -1067,6 +1103,7 @@ export type KeptSettings = Pick<
   | "beatFeel"
   | "bassStyle"
   | "bassTone"
+  | "guitarStyle"
   | "horror"
   | "horrorMode"
   | "voiceWords"
@@ -1677,6 +1714,7 @@ export function settingsFromPreset(
     beatBreath: keep?.beatBreath ?? 0.4,
     beatDirt: keep?.beatDirt ?? 0,
     beatFeel: keep?.beatFeel ?? 0,
+    guitarStyle: keep?.guitarStyle ?? "grunge",
     bassStyle: keep?.bassStyle ?? "pulse",
     bassTone: keep?.bassTone ?? "analog",
     voiceWords: keep?.voiceWords ?? "",
@@ -1734,6 +1772,7 @@ export function normalizeSettings(raw: unknown): SoundtrackSettings {
     arc: oneOf(raw.arc, ARC_OPTIONS, d.arc),
     motifVoice: oneOf(raw.motifVoice, MOTIF_VOICES, d.motifVoice),
     pulseStyle: oneOf(raw.pulseStyle, PULSE_STYLES, d.pulseStyle),
+    guitarStyle: oneOf(raw.guitarStyle, GUITAR_STYLES, "grunge"),
     bassStyle: oneOf(raw.bassStyle, BASS_STYLES, "pulse"),
     bassTone: oneOf(raw.bassTone, BASS_TONES, "analog"),
     layers: lay,

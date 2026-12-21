@@ -29,6 +29,7 @@ import {
 import { buildBeat } from "@/lib/soundtrackBeat";
 import { planBeat } from "@/lib/soundtrackBeatPlan";
 import { planBass } from "@/lib/soundtrackBassPlan";
+import { planGuitarDrive } from "@/lib/soundtrackGuitarDrive";
 import { buildHorror } from "@/lib/soundtrackHorror";
 import {
   inGuitarEpisode,
@@ -164,6 +165,7 @@ const CAL_DB: Record<LayerId, number> = {
   guitarScreech: -23,
   guitarMelody: -18,
   guitarRiff: -24,
+  guitarDrive: -21,
   air: -16,
 };
 const cal = (id: LayerId) => Math.pow(10, CAL_DB[id] / 20);
@@ -1993,6 +1995,54 @@ const buildGuitarMelody: LayerBuilder = (e) => {
   }
 };
 
+/* ---- guitarDrive: a distorted rhythm guitar that is really there (planned by lib/soundtrackGuitarDrive.ts) ---- */
+const buildGuitarDrive: LayerBuilder = (e) => {
+  const { ctx, score, s } = e;
+  const rng = e.rng("guitarDrive");
+  // tight and present: far less wash than the haunting melody, so the chords stay crisp
+  const bus = e.bus("guitarDrive", { rev: 0.18, dly: 0.06 });
+  // with the Riff build-up on, its build-up, explosion and the silence after it stay clear
+  const eps = s.layers.guitarRiff >= 0.01 ? planGuitarEpisodes(score) : [];
+  for (const h of planGuitarDrive(score, {
+    seed: s.seed,
+    style: s.guitarStyle,
+  })) {
+    if (inGuitarEpisode(eps, h.t, 1)) continue;
+    if (h.kind === "screech") {
+      guitarScreech(
+        ctx,
+        bus,
+        {
+          t: h.t,
+          dur: h.dur,
+          midi: h.midi,
+          level: h.level,
+          glide: h.glide,
+          swirl: 0.4 + 0.5 * s.motion,
+          rate: 0.3,
+          drive: h.drive,
+          cut: h.cut,
+        },
+        rng,
+      );
+      continue;
+    }
+    guitarChug(ctx, bus, {
+      t: h.t,
+      midi: h.midi,
+      dur: h.dur,
+      level: h.level,
+      drive: h.drive,
+      mute: h.mute,
+      cutoff: h.cutoff * e.bright,
+      octave: h.octave,
+      fifth: h.fifth,
+      choke: h.choke,
+      pan: h.pan,
+    });
+  }
+};
+
 /* ---- bassline: a played, monophonic bass (planned by lib/soundtrackBassPlan.ts) ---- */
 
 interface BassVoice {
@@ -2205,6 +2255,7 @@ const BUILDERS: Record<LayerId, LayerBuilder> = {
   guitarScreech: buildGuitarScreech,
   guitarMelody: buildGuitarMelody,
   guitarRiff: buildGuitarRiff,
+  guitarDrive: buildGuitarDrive,
   air: buildAir,
 };
 
