@@ -17,6 +17,7 @@ import {
   ARC_OPTIONS,
   BASS_STYLES,
   BASS_TONES,
+  GUITAR_STYLES,
   BEAT_KITS,
   BEAT_STYLES,
   LAYERS,
@@ -62,6 +63,10 @@ export function buildCatalog(): string {
   section(
     "PULSE STYLES (id: the driving pattern under the music)",
     PULSE_STYLES.map((p) => `- ${p.id}: ${p.blurb}`),
+  );
+  section(
+    "GUITAR STYLES (id: what the driving guitar layer plays, used only when its level is above 0)",
+    GUITAR_STYLES.map((g) => `- ${g.id}: ${g.label}. ${g.blurb}`),
   );
   section(
     "BASS STYLES (id: the pattern of the bassline layer, used only when its level is above 0)",
@@ -129,6 +134,7 @@ const PLAIN_FIELDS = [
   "darkness",
   "motion",
   "durationSec",
+  "guitarStyle",
   "bassStyle",
   "bassTone",
   "beatStyle",
