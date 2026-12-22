@@ -5,7 +5,7 @@
 //
 // It is the opposite of the "Haunting guitar melody", which is sparse on purpose. This one is a
 // rhythm guitar that is THERE, and that follows the arc:
-//  - it enters once the music has woken up, as soft, palm-muted chugs;
+//  - it plays from the first bar: a ringing power chord on every downbeat;
 //  - as the intensity climbs it gets louder, more distorted and brighter, the chords open up
 //    (octave and fifth) and the rhythm fills in;
 //  - in the two bars before a peak it is already at full strength; a beat before the peak it
@@ -144,15 +144,14 @@ export function planGuitarDrive(
     | "cut"
   > => ({
     t,
-    level: lerp(0.38, 1.05, Math.pow(p, 1.15)),
-    drive: 0.35 + 0.6 * p,
-    cutoff: lerp(1500, 5200, p),
+    level: lerp(0.62, 1.05, p),
+    drive: 0.65 + 0.35 * p,
+    cutoff: lerp(2800, 5200, p),
   });
 
   for (let b = 0; b < nBars; b++) {
     const t0 = b * score.bar;
     const I = score.intensity(t0 + score.bar * 0.5);
-    if (I < 0.1) continue;
     let p = clamp((I - 0.1) / 0.8, 0, 1);
     // the two bars before a peak are already at full strength: the build is the guitar
     if (peaks.some((a) => t0 >= a.t - 2 * score.bar - 1e-6 && t0 < a.t - 1e-6))
@@ -160,7 +159,9 @@ export function planGuitarDrive(
     const root = rootOf(t0 + 1e-6);
     const tier = p < 0.35 ? 0 : p < 0.7 ? 1 : 2;
 
-    for (const [s, len, kind, f] of PATTERNS[o.style][tier]) {
+    for (const [s, len, k, f] of PATTERNS[o.style][tier]) {
+      // every bar opens on a ringing power chord, however quiet the piece is
+      const kind: Kind = s === 0 ? "open" : k;
       const t = t0 + s * slot;
       const open = kind === "open";
       const b0 = base(t, p);

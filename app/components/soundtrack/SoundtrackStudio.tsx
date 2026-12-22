@@ -821,26 +821,6 @@ export function SoundtrackStudio() {
         </Field>
       </div>
 
-      {settings.layers.guitarDrive >= 0.01 ? (
-        <Field
-          label="Guitar style"
-          hint="The Driving guitar enters as soft, muted chugs and gets louder, wider and more distorted with the arc. It builds into every peak and explodes on it. Pair it with the Riff build-up layer and that layer owns its own build-up."
-        >
-          <div className="grid gap-2 sm:grid-cols-3">
-            {GUITAR_STYLES.map((v) => (
-              <Tile
-                key={v.id}
-                selected={settings.guitarStyle === v.id}
-                onClick={() => update({ guitarStyle: v.id })}
-              >
-                <span className="block font-bold">{v.label}</span>
-                <span className="text-xs text-muted-foreground">{v.blurb}</span>
-              </Tile>
-            ))}
-          </div>
-        </Field>
-      ) : null}
-
       {settings.layers.bassline >= 0.01 ? (
         <div className="grid gap-6 sm:grid-cols-2">
           <Field
@@ -907,6 +887,37 @@ export function SoundtrackStudio() {
               }
             />
           ))}
+        </div>
+        <div className="mt-3 rounded-lg border p-4">
+          <Field
+            label="Guitar style"
+            hint="Picking a style turns the Driving guitar on. It plays power chords from the first bar, gets fuller with the arc and explodes on every peak."
+          >
+            <div className="grid gap-2 sm:grid-cols-3">
+              {GUITAR_STYLES.map((v) => (
+                <Tile
+                  key={v.id}
+                  selected={
+                    settings.layers.guitarDrive >= 0.01 &&
+                    settings.guitarStyle === v.id
+                  }
+                  onClick={() =>
+                    update({
+                      guitarStyle: v.id,
+                      ...(settings.layers.guitarDrive < 0.01
+                        ? { layers: { ...settings.layers, guitarDrive: 0.7 } }
+                        : {}),
+                    })
+                  }
+                >
+                  <span className="block font-bold">{v.label}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {v.blurb}
+                  </span>
+                </Tile>
+              ))}
+            </div>
+          </Field>
         </div>
         {settings.layers.voices >= 0.01 && (
           <div className="mt-3 space-y-3 rounded-lg border p-4">

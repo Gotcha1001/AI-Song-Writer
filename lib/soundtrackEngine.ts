@@ -163,9 +163,9 @@ const CAL_DB: Record<LayerId, number> = {
   whispers: -25,
   voices: -15,
   guitarScreech: -23,
-  guitarMelody: -18,
+  guitarMelody: -11,
   guitarRiff: -24,
-  guitarDrive: -21,
+  guitarDrive: -12,
   air: -16,
 };
 const cal = (id: LayerId) => Math.pow(10, CAL_DB[id] / 20);
@@ -1955,44 +1955,29 @@ const buildGuitarScreech: LayerBuilder = (e) => {
   }
 };
 
-/* ---- guitarMelody: a slow, haunting lead that plays only in some places ---- */
+/* ---- guitarMelody: a distorted lead that carries the theme from start to finish ---- */
 const buildGuitarMelody: LayerBuilder = (e) => {
   const { ctx, score, s } = e;
   const rng = e.rng("guitarMelody");
-  const bus = e.bus("guitarMelody", { rev: 0.75, dly: 0.45 });
+  const bus = e.bus("guitarMelody", { rev: 0.4, dly: 0.25 });
   const eps = s.layers.guitarRiff >= 0.01 ? planGuitarEpisodes(score) : [];
-  // With the theme playing, the guitar ANSWERS it (the soft falling notes in the gaps after
-  // each phrase). With no theme in the mix, it plays the theme itself, as it always did.
-  const source = s.layers.motif >= 0.01 ? score.counter : score.melody;
-  // the notes, grouped by the chord they belong to
-  const windows = new Map<number, typeof score.melody>();
-  for (const n of source) {
-    const k = e.chordAt(n.t).index;
-    const list = windows.get(k);
-    if (list) list.push(n);
-    else windows.set(k, [n]);
-  }
-  let playedLast: boolean = false;
-  for (const k of [...windows.keys()].sort((a, b) => a - b)) {
-    const notes = windows.get(k)!;
-    const I = score.intensity(notes[0].t);
-    // only in some places: not in the whisper, not at the roar, and rarely twice running
-    const play: boolean =
-      I >= 0.12 && I <= 0.85 && rng.chance(playedLast ? 0.2 : 0.42);
-    playedLast = play;
-    if (!play) continue;
-    for (const n of notes) {
-      if (inGuitarEpisode(eps, n.t, 1)) continue;
-      guitarLead(ctx, bus, {
-        t: n.t,
-        dur: clamp(n.dur * 1.25, 1.3, 6),
-        midi: n.midi > 84 ? n.midi - 12 : n.midi,
-        vel: clamp(n.vel * 0.9, 0.25, 1),
-        drive: 0.25 + 0.5 * score.intensity(n.t),
-        pan: rng.range(-0.3, 0.3),
-      });
-    }
-  }
+  // EVERY note of the theme, plus the answering notes in the gaps, so the line never
+  // disappears. Only the silence after a riff explosion is left empty.
+  const notes = [...score.melody, ...score.counter].sort((a, b) => a.t - b.t);
+  notes.forEach((n, i) => {
+    if (eps.some((ep) => n.t >= ep.hit && n.t < ep.hushEnd)) return;
+    const I = score.intensity(n.t);
+    // one guitar, one line: a note is held until the next one starts
+    const next = notes[i + 1]?.t ?? n.t + n.dur;
+    guitarLead(ctx, bus, {
+      t: n.t,
+      dur: clamp(Math.min(n.dur * 1.25, next - n.t), 0.25, 6),
+      midi: n.midi > 84 ? n.midi - 12 : n.midi,
+      vel: clamp(0.55 + 0.45 * I, 0.55, 1),
+      drive: 0.55 + 0.4 * I,
+      pan: rng.range(-0.2, 0.2),
+    });
+  });
 };
 
 /* ---- guitarDrive: a distorted rhythm guitar that is really there (planned by lib/soundtrackGuitarDrive.ts) ---- */

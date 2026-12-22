@@ -2215,6 +2215,14 @@ export function guitarChug(ctx: Ctx, out: AudioNode, o: GuitarChugOpts): void {
   if (o.choke) {
     amp.gain.exponentialRampToValueAtTime(peak * 0.45, o.t + ring);
     amp.gain.linearRampToValueAtTime(0, o.t + ring + 0.05);
+  } else if (o.mute < 0.5) {
+    // an open distorted chord SUSTAINS: the amp compresses it, so it must not die like a pluck
+    amp.gain.linearRampToValueAtTime(peak * 0.8, o.t + 0.03);
+    amp.gain.linearRampToValueAtTime(
+      peak * 0.65,
+      o.t + Math.max(0.05, ring * 0.8),
+    );
+    amp.gain.linearRampToValueAtTime(0, o.t + ring + 0.05);
   } else {
     amp.gain.exponentialRampToValueAtTime(peak * 0.5, o.t + 0.03);
     amp.gain.exponentialRampToValueAtTime(EPS, o.t + ring + 0.04);
@@ -2332,8 +2340,8 @@ export interface GuitarLeadOpts {
 /** A slow, singing, lightly overdriven lead: a volume swell, a scoop up into the note, late vibrato. */
 export function guitarLead(ctx: Ctx, out: AudioNode, o: GuitarLeadOpts): void {
   const f = midiToHz(o.midi);
-  const rel = 1.1;
-  const hold = Math.max(0.8, o.dur);
+  const rel = 0.35;
+  const hold = Math.max(0.25, o.dur);
   const mix = gainNode(ctx, 1);
 
   const vib = oscNode(ctx, "sine", 4.7);
@@ -2360,13 +2368,13 @@ export function guitarLead(ctx: Ctx, out: AudioNode, o: GuitarLeadOpts): void {
   add("triangle", 1, 0, 0.3);
   add("sine", 2, 0, 0.1 * o.vel);
 
-  const pre = filterNode(ctx, "lowpass", 1800 + 1400 * o.vel, 0.7);
-  const dist = shaperNode(ctx, guitarCurve(2 + 4 * clamp(o.drive, 0, 1)));
-  const cab = filterNode(ctx, "lowpass", 3000, 0.7);
+  const pre = filterNode(ctx, "lowpass", 2200 + 1800 * o.vel, 0.7);
+  const dist = shaperNode(ctx, guitarCurve(5 + 11 * clamp(o.drive, 0, 1)));
+  const cab = filterNode(ctx, "lowpass", 4200, 0.8);
   const amp = gainNode(ctx, 0);
   const peak = 0.3 * o.vel;
   amp.gain.setValueAtTime(0, o.t);
-  amp.gain.linearRampToValueAtTime(peak, o.t + 0.22);
+  amp.gain.linearRampToValueAtTime(peak, o.t + 0.025);
   amp.gain.linearRampToValueAtTime(peak * 0.85, o.t + hold);
   amp.gain.exponentialRampToValueAtTime(EPS, o.t + hold + rel);
 

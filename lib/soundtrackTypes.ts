@@ -145,9 +145,9 @@ export const LAYERS: ReadonlyArray<{
   },
   {
     id: "guitarMelody",
-    label: "Haunting guitar melody",
+    label: "Guitar melody",
     blurb:
-      "A slow, singing, lightly overdriven lead that plays the theme in some places only, with long notes and a deep echo",
+      "A distorted lead guitar that plays the theme in the chosen key all the way through the piece",
   },
   {
     id: "guitarRiff",
