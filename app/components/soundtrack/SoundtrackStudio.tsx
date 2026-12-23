@@ -891,7 +891,7 @@ export function SoundtrackStudio() {
         <div className="mt-3 rounded-lg border p-4">
           <Field
             label="Guitar style"
-            hint="Picking a style turns the Driving guitar on. It plays power chords from the first bar, gets fuller with the arc and explodes on every peak."
+            hint="Picking a style turns the Driving guitar on. It starts almost silent, swells with the crescendo and explodes on the peak."
           >
             <div className="grid gap-2 sm:grid-cols-3">
               {GUITAR_STYLES.map((v) => (

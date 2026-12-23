@@ -29,7 +29,7 @@ import {
 import { buildBeat } from "@/lib/soundtrackBeat";
 import { planBeat } from "@/lib/soundtrackBeatPlan";
 import { planBass } from "@/lib/soundtrackBassPlan";
-import { planGuitarDrive } from "@/lib/soundtrackGuitarDrive";
+import { guitarSwell, planGuitarDrive } from "@/lib/soundtrackGuitarDrive";
 import { buildHorror } from "@/lib/soundtrackHorror";
 import {
   inGuitarEpisode,
@@ -163,9 +163,9 @@ const CAL_DB: Record<LayerId, number> = {
   whispers: -25,
   voices: -15,
   guitarScreech: -23,
-  guitarMelody: -11,
+  guitarMelody: -13,
   guitarRiff: -24,
-  guitarDrive: -12,
+  guitarDrive: -15,
   air: -16,
 };
 const cal = (id: LayerId) => Math.pow(10, CAL_DB[id] / 20);
@@ -1890,7 +1890,7 @@ const buildGuitarRiff: LayerBuilder = (e) => {
     guitarChug(ctx, bus, {
       t: ep.hit,
       midi: tonic,
-      dur: 1.7,
+      dur: 3.2,
       level: 1.25,
       drive: 1,
       mute: 0,
@@ -1903,7 +1903,7 @@ const buildGuitarRiff: LayerBuilder = (e) => {
     guitarChug(ctx, bus, {
       t: ep.hit,
       midi: tonic + 12,
-      dur: 1.7,
+      dur: 3.2,
       level: 0.8,
       drive: 1,
       mute: 0,
@@ -1955,29 +1955,40 @@ const buildGuitarScreech: LayerBuilder = (e) => {
   }
 };
 
-/* ---- guitarMelody: a distorted lead that carries the theme from start to finish ---- */
+/* ---- guitarMelody: one 2-bar phrase, repeated, swelling until the gap ---- */
 const buildGuitarMelody: LayerBuilder = (e) => {
   const { ctx, score, s } = e;
-  const rng = e.rng("guitarMelody");
-  const bus = e.bus("guitarMelody", { rev: 0.4, dly: 0.25 });
+  const bus = e.bus("guitarMelody", { rev: 0.55, dly: 0.3 });
   const eps = s.layers.guitarRiff >= 0.01 ? planGuitarEpisodes(score) : [];
-  // EVERY note of the theme, plus the answering notes in the gaps, so the line never
-  // disappears. Only the silence after a riff explosion is left empty.
-  const notes = [...score.melody, ...score.counter].sort((a, b) => a.t - b.t);
-  notes.forEach((n, i) => {
-    if (eps.some((ep) => n.t >= ep.hit && n.t < ep.hushEnd)) return;
-    const I = score.intensity(n.t);
-    // one guitar, one line: a note is held until the next one starts
-    const next = notes[i + 1]?.t ?? n.t + n.dur;
-    guitarLead(ctx, bus, {
-      t: n.t,
-      dur: clamp(Math.min(n.dur * 1.25, next - n.t), 0.25, 6),
-      midi: n.midi > 84 ? n.midi - 12 : n.midi,
-      vel: clamp(0.55 + 0.45 * I, 0.55, 1),
-      drive: 0.55 + 0.4 * I,
-      pan: rng.range(-0.2, 0.2),
+  const swell = guitarSwell(score);
+  const span = 2 * score.bar;
+  const inSpan = (from: number) =>
+    score.melody.filter((n) => n.t >= from - 1e-6 && n.t < from + span - 1e-6);
+  // the hook: the first 2 bars of the theme that have enough notes to be a phrase
+  let start = 0;
+  while (start + span < score.duration && inSpan(start).length < 3)
+    start += span;
+  if (inSpan(start).length < 3) start = 0;
+  const hook = inSpan(start).sort((a, b) => a.t - b.t);
+  for (let from = 0; from < score.duration; from += span) {
+    hook.forEach((n, i) => {
+      const offset = n.t - start;
+      const t = from + offset;
+      if (t >= score.duration) return;
+      if (eps.some((ep) => t >= ep.hit && t < ep.hushEnd)) return;
+      const v = swell(t);
+      // each note is held until the next one of the phrase
+      const next = hook[i + 1] ? hook[i + 1].t - start : span;
+      guitarLead(ctx, bus, {
+        t,
+        dur: clamp(next - offset, 0.25, 6),
+        midi: n.midi > 84 ? n.midi - 12 : n.midi,
+        vel: v,
+        drive: 0.25 + 0.5 * v,
+        pan: 0,
+      });
     });
-  });
+  }
 };
 
 /* ---- guitarDrive: a distorted rhythm guitar that is really there (planned by lib/soundtrackGuitarDrive.ts) ---- */

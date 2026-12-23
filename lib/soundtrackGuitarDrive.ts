@@ -63,20 +63,9 @@ const PATTERNS: Record<
   readonly [readonly Ev[], readonly Ev[], readonly Ev[]]
 > = {
   grunge: [
-    q([0, 4, "open", 0.8], [4, 4, "open", 0.7]),
-    q(
-      [0, 3, "open", 1],
-      [3, 1, "mute", 0.7],
-      [4, 3, "open", 0.9],
-      [6, 1, "mute", 0.65],
-      [7, 1, "mute", 0.7],
-    ),
-    q(
-      [0, 2, "open", 1],
-      [2, 2, "open", 0.85],
-      [4, 2, "open", 1],
-      [6, 2, "open", 0.9],
-    ),
+    q([0, 8, "open", 0.85]),
+    q([0, 4, "open", 1], [4, 4, "open", 0.9]),
+    q([0, 4, "open", 1], [4, 3, "open", 0.95], [7, 1, "mute", 0.6]),
   ],
   driving: [
     q(
@@ -107,6 +96,40 @@ const PATTERNS: Record<
     ],
   ],
 };
+
+/**
+ * The crescendo both guitars follow, 0..1: almost silent at the start, rising all the way
+ * to the next big peak (where the gap / hit is), then starting again from almost nothing.
+ */
+export function guitarSwell(score: Score): (t: number) => number {
+  const kept: { t: number; strength: number }[] = [];
+  for (const a of score.arrivals.filter((x) => x.strength >= 0.45)) {
+    const prev = kept[kept.length - 1];
+    // peaks closer than 8 bars share one build-up, which runs to the BIGGER of them
+    if (!prev || a.t - prev.t >= 8 * score.bar) kept.push(a);
+    else if (a.strength >= prev.strength) kept[kept.length - 1] = a;
+  }
+  const ends = kept.map((a) => a.t);
+  const last = ends[ends.length - 1] ?? 0;
+  if (!ends.length || score.duration - last >= 8 * score.bar)
+    ends.push(score.duration);
+  return (t) => {
+    let from = 0;
+    for (const end of ends) {
+      // the bar of the peak itself is still at full strength
+      if (t < end + score.bar) {
+        // held back for most of the build, then the surge in the last 4 bars
+        const len = Math.max(score.bar, end - from);
+        const surge = Math.min(4 * score.bar, len / 2);
+        const x = clamp((t - from) / (len - surge || 1), 0, 1);
+        const y = clamp((t - (end - surge)) / surge, 0, 1);
+        return 0.05 + 0.25 * Math.pow(x, 1.5) + 0.7 * Math.pow(y, 1.5);
+      }
+      from = end + score.bar;
+    }
+    return 1;
+  };
+}
 
 export function planGuitarDrive(
   score: Score,
@@ -159,7 +182,8 @@ export function planGuitarDrive(
     const root = rootOf(t0 + 1e-6);
     const tier = p < 0.35 ? 0 : p < 0.7 ? 1 : 2;
 
-    for (const [s, len, k, f] of PATTERNS[o.style][tier]) {
+    const pattern = PATTERNS[o.style][tier];
+    for (const [s, len, k, f] of pattern) {
       // every bar opens on a ringing power chord, however quiet the piece is
       const kind: Kind = s === 0 ? "open" : k;
       const t = t0 + s * slot;
@@ -168,7 +192,14 @@ export function planGuitarDrive(
       hits.push({
         ...b0,
         kind: "chord",
-        dur: slot * len * (open ? 1 : 0.9),
+        // an open chord rings on until the next open chord (or the end of the bar)
+        dur: open
+          ? slot *
+            ((PATTERNS[o.style][tier].find(
+              ([s2, , k2]) => s2 > s && k2 === "open",
+            )?.[0] ?? 8) -
+              s)
+          : slot * len * 0.9,
         midi: root,
         level: b0.level * f,
         mute: open ? lerp(0.35, 0.05, p) : 0.9,
@@ -184,7 +215,7 @@ export function planGuitarDrive(
         hits.push({
           ...b0,
           kind: "chord",
-          dur: slot * len,
+          dur: slot * (len + 2),
           midi: root + 12,
           level: b0.level * f * 0.55,
           mute: 0.1,
@@ -269,12 +300,12 @@ export function planGuitarDrive(
   const windows: Array<[number, number]> = [];
   const booms: DriveHit[] = [];
   for (const a of peaks) {
-    windows.push([a.t - score.beat, a.t + Math.min(1.7, score.bar) - 1e-6]);
+    windows.push([a.t - score.beat, a.t + Math.min(3, score.bar * 1.5) - 1e-6]);
     const root = rootOf(a.t + 1e-6);
     const big = (midi: number, level: number, pan: number): DriveHit => ({
       kind: "chord",
       t: a.t,
-      dur: 1.7,
+      dur: 3.2,
       midi,
       level: level * (0.9 + 0.35 * a.strength),
       drive: 1,
@@ -329,5 +360,11 @@ export function planGuitarDrive(
     windows.push([bu.hit - bu.vacuumBeats * score.beat, bu.hit]);
   hits = hits.filter((h) => !windows.some(([w0, w1]) => h.t >= w0 && h.t < w1));
   hits.push(...booms);
-  return hits.sort((a, b) => a.t - b.t);
+  const swell = guitarSwell(score);
+  return hits
+    .sort((a, b) => a.t - b.t)
+    .map((h) => ({
+      ...h,
+      level: h.level * swell(h.t),
+    }));
 }
