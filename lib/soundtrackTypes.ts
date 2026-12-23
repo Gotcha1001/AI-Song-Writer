@@ -147,7 +147,7 @@ export const LAYERS: ReadonlyArray<{
     id: "guitarMelody",
     label: "Guitar melody",
     blurb:
-      "A distorted lead guitar that plays the theme in the chosen key all the way through the piece",
+      "A warm overdriven lead that repeats one 2-bar phrase, starting almost silent and getting louder until the gap",
   },
   {
     id: "guitarRiff",

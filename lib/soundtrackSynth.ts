@@ -2200,7 +2200,16 @@ export function guitarChug(ctx: Ctx, out: AudioNode, o: GuitarChugOpts): void {
   const mid = filterNode(ctx, "peaking", 1100, 0.9);
   mid.gain.value = 5;
   const cab = filterNode(ctx, "lowpass", o.cutoff, 0.8);
-  const ring = Math.max(0.1, o.dur * (o.choke ? 1 : lerp(1.3, 0.55, o.mute)));
+  const open = !o.choke && o.mute < 0.5;
+  // open chords hold for their whole length and overlap the next one
+  const ring = Math.max(
+    0.1,
+    o.choke
+      ? o.dur
+      : open
+        ? o.dur * 1.15 + 0.9
+        : o.dur * lerp(1.3, 0.55, o.mute),
+  );
   // the cabinet closes a little as the note dies: that is the "chug"
   cab.frequency.setValueAtTime(o.cutoff, o.t);
   cab.frequency.exponentialRampToValueAtTime(
@@ -2214,15 +2223,15 @@ export function guitarChug(ctx: Ctx, out: AudioNode, o: GuitarChugOpts): void {
   amp.gain.linearRampToValueAtTime(peak, o.t + 0.004);
   if (o.choke) {
     amp.gain.exponentialRampToValueAtTime(peak * 0.45, o.t + ring);
-    amp.gain.linearRampToValueAtTime(0, o.t + ring + 0.05);
-  } else if (o.mute < 0.5) {
+    amp.gain.linearRampToValueAtTime(0, o.t + ring + 0.5);
+  } else if (open) {
     // an open distorted chord SUSTAINS: the amp compresses it, so it must not die like a pluck
     amp.gain.linearRampToValueAtTime(peak * 0.8, o.t + 0.03);
     amp.gain.linearRampToValueAtTime(
-      peak * 0.65,
-      o.t + Math.max(0.05, ring * 0.8),
+      peak * 0.7,
+      o.t + Math.max(0.05, ring * 0.9),
     );
-    amp.gain.linearRampToValueAtTime(0, o.t + ring + 0.05);
+    amp.gain.linearRampToValueAtTime(0, o.t + ring + 1.2);
   } else {
     amp.gain.exponentialRampToValueAtTime(peak * 0.5, o.t + 0.03);
     amp.gain.exponentialRampToValueAtTime(EPS, o.t + ring + 0.04);
@@ -2231,7 +2240,7 @@ export function guitarChug(ctx: Ctx, out: AudioNode, o: GuitarChugOpts): void {
   mix.connect(hp).connect(dist).connect(mid).connect(cab).connect(amp);
   if (o.pan !== undefined) amp.connect(panNode(ctx, o.pan)).connect(out);
   else amp.connect(out);
-  stopAt(nodes, o.t + ring + 0.15);
+  stopAt(nodes, o.t + ring + 1.3);
 }
 
 export interface GuitarScreechOpts {
@@ -2340,7 +2349,7 @@ export interface GuitarLeadOpts {
 /** A slow, singing, lightly overdriven lead: a volume swell, a scoop up into the note, late vibrato. */
 export function guitarLead(ctx: Ctx, out: AudioNode, o: GuitarLeadOpts): void {
   const f = midiToHz(o.midi);
-  const rel = 0.35;
+  const rel = 0.8;
   const hold = Math.max(0.25, o.dur);
   const mix = gainNode(ctx, 1);
 
@@ -2363,18 +2372,18 @@ export function guitarLead(ctx: Ctx, out: AudioNode, o: GuitarLeadOpts): void {
     os.start(o.t);
     nodes.push(os);
   };
-  add("sawtooth", 1, -5, 0.4);
-  add("sawtooth", 1, 5, 0.4);
-  add("triangle", 1, 0, 0.3);
-  add("sine", 2, 0, 0.1 * o.vel);
+  add("sawtooth", 1, -3, 0.22);
+  add("sawtooth", 1, 3, 0.22);
+  add("triangle", 1, 0, 0.7);
+  add("sine", 0.5, 0, 0.18); // warmth underneath
 
-  const pre = filterNode(ctx, "lowpass", 2200 + 1800 * o.vel, 0.7);
-  const dist = shaperNode(ctx, guitarCurve(5 + 11 * clamp(o.drive, 0, 1)));
-  const cab = filterNode(ctx, "lowpass", 4200, 0.8);
+  const pre = filterNode(ctx, "lowpass", 1100 + 700 * o.vel, 0.7);
+  const dist = shaperNode(ctx, guitarCurve(3 + 4 * clamp(o.drive, 0, 1)));
+  const cab = filterNode(ctx, "lowpass", 2300, 0.7);
   const amp = gainNode(ctx, 0);
   const peak = 0.3 * o.vel;
   amp.gain.setValueAtTime(0, o.t);
-  amp.gain.linearRampToValueAtTime(peak, o.t + 0.025);
+  amp.gain.linearRampToValueAtTime(peak, o.t + 0.08);
   amp.gain.linearRampToValueAtTime(peak * 0.85, o.t + hold);
   amp.gain.exponentialRampToValueAtTime(EPS, o.t + hold + rel);
 
